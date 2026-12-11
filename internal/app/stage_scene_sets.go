@@ -180,7 +180,7 @@ func (g *sceneG) drawWindow(si int) {
 		// The water: the view upside down in strips 4 high, rippling.
 		amp := 1.5 + H*0.55*0.025
 		for y := 0.0; y < H*0.55 && y < h; y += 4 {
-			off := math.Sin(y*0.09+t*2.2) * (1.5 + y*0.025)
+			off := math.Sin(y*0.09+t*2.2*g.drift()) * (1.5 + y*0.025)
 			sh := min(4, h-y)
 			strip := ui.Rect{X: src.X, Y: src.Y + f32((h-y-sh)/h)*src.H, W: src.W, H: f32(sh/h) * src.H}
 			g.image(b, strip, off-amp, h+y, W+amp*2, sh, true, white.Alpha(0.5))
@@ -339,10 +339,7 @@ func (g *sceneG) drawRain(si int) {
 		g.drawLine(s, L, setRain, txt, g.pal.a.Mix(black, 0.45), txt, par)
 	}, txt)
 	// The rain outside, in front.
-	sp := 1.0
-	if g.still {
-		sp = 0.15
-	}
+	sp := g.drift()
 	for i := range 90 {
 		r := func(o float64) float64 { return rnd(float64(i*13+5), o) }
 		v, l := mix(500, 900, r(1))*sp, mix(10, 26, r(2))
@@ -367,10 +364,7 @@ func (g *sceneG) drawSky(si int) {
 	for l := range 3 {
 		for i := range 7 {
 			r := func(o float64) float64 { return rnd(float64(l*31+i), o) }
-			v := 8 + float64(l)*16
-			if g.still {
-				v *= 0.2
-			}
+			v := (8 + float64(l)*16) * g.drift()
 			rr := min(W, H) * (0.12 + float64(l)*0.06 + r(3)*0.08)
 			m := rr * 1.8
 			span := W + m*2
@@ -400,7 +394,7 @@ func (g *sceneG) drawSky(si int) {
 		if e0 := g.stag(s, 0, 0.6); e0 > 0 {
 			g.in(g.fl(s, e0, xf), func() {
 				g.withAlpha(0.13*e0, func() {
-					g.word(g.plan.text(ch), min(H*0.95, W*0.55), W*(0.35+rnd(s.seed, 52)*0.3)+(t-s.t0)*10, H*0.52, 0, 1, white)
+					g.word(g.plan.text(ch), min(H*0.95, W*0.55), W*(0.35+rnd(s.seed, 52)*0.3)+(t-s.t0)*10*g.drift(), H*0.52, 0, 1, white)
 				})
 			})
 		}

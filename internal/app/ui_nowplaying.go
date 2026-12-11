@@ -196,7 +196,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	root.Children(func() {
 		// 换景 draws a set of its own over the whole view.
 		if lines, _ := a.shownLyrics(); a.sceneOn(lines) {
-			a.sceneStage(c, tr, shown, accent)
+			a.sceneStage(c, tr, art, shown, accent)
 		} else {
 			a.backdrop(c, shown, tint, artOpacity)
 		}

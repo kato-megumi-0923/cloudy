@@ -178,11 +178,13 @@ type scenePlan struct {
 	w, h     float64 // the stage the layouts are for
 	family   string
 	texts    map[string]*sceneText
+	flashes  map[string]*sceneText // passing text, a few kept
 	sets     sceneSetCache
 }
 
 // sceneState is what 换景 keeps between frames.
 type sceneState struct {
+	dim  float32 // how far a hot comment has come over the words
 	plan *scenePlan
 	// The cover, procedural window and sprites, made once.
 	sprites sceneSprites
@@ -197,7 +199,9 @@ func (a *app) sceneOn(lines []lyrics.Line) bool {
 
 // sceneStage draws 换景 over the whole of Now Playing, under its tabs and
 // bar.
-func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color) {
+// art is the song's own cover, nil while it loads, which the group is
+// chosen by; shown is the cover showing, perhaps still the last song's.
+func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, accent ui.Color) {
 	lines, _ := a.shownLyrics()
 	dur := a.pl.Duration()
 	if a.pl.Playing() {
@@ -215,15 +219,20 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art *artwork, accent 
 			if r.W < 2 || r.H < 2 {
 				return
 			}
-			plan := a.scenePlanFor(tr, lines, dur)
-			plan.size(float64(r.W), float64(r.H), a.lyricFamily())
 			t := a.lyricNow(p.Now(), a.pl).Seconds()
+			plan := a.scenePlanFor(tr, lines, dur, t)
+			plan.size(float64(r.W), float64(r.H), a.lyricFamily())
+			group, from := a.sceneGroup(tr, lines, art, plan, t)
+			lyricA := 1 - (1-quietFaded)*float64(a.scene.dim)
+			if a.scene.dim > 0.98 {
+				lyricA = 0
+			}
 			g := &sceneG{
 				p: p, W: float64(r.W), H: float64(r.H), a: 1,
 				t:     t,
-				still: a.motion != motionFull,
-				plan:  plan, group: a.sceneGroup(tr, lines, art, plan, t), pal: scenePalette(accent),
-				art: art, sp: &a.scene.sprites, beat: 1,
+				still: a.motion != motionFull, off: a.motion == motionOff,
+				plan: plan, group: group, from: from, lyricA: lyricA, pal: scenePalette(accent),
+				art: shown, sp: &a.scene.sprites, beat: 1,
 			}
 			p.Transform(ui.Translation(r.X, r.Y), 0, 0, func() {
 				p.Clip(ui.Rect{W: r.W, H: r.H}, 0, g.frame)
@@ -232,8 +241,9 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art *artwork, accent 
 }
 
 // scenePlanFor returns the plan of the song playing, with lines, made
-// again when they change.
-func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Duration) *scenePlan {
+// again when they change. The sections up to t keep their roles when the
+// loudness comes: only those to come change.
+func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Duration, t float64) *scenePlan {
 	var head *lyrics.Line
 	if len(lines) > 0 {
 		head = &lines[0]
@@ -248,8 +258,17 @@ func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Dura
 		return p
 	}
 	if p != nil && p.head == head && p.n == len(lines) && p.id == id && p.dur == dur.Seconds() {
-		// Only the loudness came: the shots stay, the roles change.
+		// Only the loudness came: the shots stay, the roles to come change.
+		var kept []scene.Role
+		for i := range p.secs {
+			if p.secs[i].start <= t {
+				kept = append(kept, p.secs[i].role)
+			}
+		}
 		p.roles(curve, measured)
+		for i, r := range kept {
+			p.secs[i].role = r
+		}
 		return p
 	}
 	p = planScene(lines, dur)
@@ -397,7 +416,8 @@ func (s *sceneSection) finish() {
 		sh.hd = clamp((sh.next-sh.at)*0.3, 0.4, 1.1)
 		if i+1 < len(shots) {
 			nx := shots[i+1]
-			sh.hd = min(sh.hd, (nx.next-nx.at)*0.9)
+			// A last shot that ends with the song can take no time.
+			sh.hd = max(min(sh.hd, (nx.next-nx.at)*0.9), 0.05)
 		}
 		var pool []*sceneShot
 		for _, o := range shots {
@@ -539,7 +559,7 @@ func (g *sceneG) frame() {
 			si = i
 		}
 	}
-	if si > 0 && g.setOf(si) != g.setOf(si-1) {
+	if si > 0 && !g.off && g.setOf(si) != g.prevSet(si-1) {
 		tr := sceneTransitions[g.group][(si-1)%4]
 		if p := (g.t - secs[si].start) / trLength[tr]; p < 1 {
 			g.transition(tr, si-1, si, p)
@@ -552,6 +572,19 @@ func (g *sceneG) frame() {
 // setOf is the set section si takes.
 func (g *sceneG) setOf(si int) int {
 	return sceneGroups[g.group][g.plan.secs[si].role]
+}
+
+// prevSet is the set section si took, in the group shown then.
+func (g *sceneG) prevSet(si int) int {
+	return sceneGroups[g.from][g.plan.secs[si].role]
+}
+
+// drawPrev draws section si on the set it took.
+func (g *sceneG) drawPrev(si int) {
+	saved := g.group
+	g.group = g.from
+	g.drawSet(si)
+	g.group = saved
 }
 
 // drawSet draws section si on its set.
@@ -589,7 +622,7 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 	W, H := g.W, g.H
 	if g.still {
 		// A crossfade, in place.
-		g.drawSet(from)
+		g.drawPrev(from)
 		g.withAlpha(eio(p), func() { g.drawSet(to) })
 		return
 	}
@@ -604,14 +637,14 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 			// A band w wide whose right edge crosses the stage's middle at x.
 			g.clipIn(sim{x: x, y: H / 2, r: -rot, s: 1}, ui.Rect{X: f32(-w), Y: f32(-H * 2), W: f32(w), H: f32(H * 4)}, 0, fn)
 		}
-		g.drawSet(from)
+		g.drawPrev(from)
 		edge(bx-bw, W*3, func() { g.drawSet(to) })
 		g.in(sim{x: bx, y: H / 2, r: -rot, s: 1}, func() {
 			g.rect(-bw, -H*2, bw, H*4, g.pal.b)
 			g.rect(-bw*1.22, -H*2, bw*0.1, H*4, ui.Hex("#111111"))
 		})
 	case trGlitch:
-		g.drawSet(from)
+		g.drawPrev(from)
 		const n = 10
 		var xs [n + 1]float64
 		for i := 1; i < n; i++ {
@@ -620,23 +653,35 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 		xs[n] = xs[n-1] + W/n
 		cols := []ui.Color{g.pal.bg, g.pal.ink, g.pal.slab, white, ui.Hex("#111111")}
 		pp := p * 0.85
+		// Strips all the way in are drawn together, the new set once.
+		run := -1.0
+		flush := func(end float64) {
+			if run >= 0 {
+				g.p.Clip(ui.Rect{X: f32(run), W: f32(end - run), H: f32(H)}, 0, func() { g.drawSet(to) })
+				run = -1
+			}
+		}
 		for i := range n {
 			a, b := xs[i]*W/xs[n], xs[i+1]*W/xs[n]
 			q := (pp - rnd(float64(i), 5)*0.55) / 0.3
+			if q >= 1 {
+				if run < 0 {
+					run = a
+				}
+				continue
+			}
+			flush(a)
 			if q <= 0 {
 				continue
 			}
 			g.p.Clip(ui.Rect{X: f32(a), W: f32(b - a), H: f32(H)}, 0, func() {
-				if q >= 1 {
-					g.drawSet(to)
-					return
-				}
 				dx := math.Pow(1-q, 2) * (rnd(float64(i), 6) - 0.5) * W * 0.3
 				dy := (rnd(float64(i), 8) - 0.5) * H * 0.08 * (1 - q)
 				g.in(sim{x: dx, y: dy, s: 1}, func() { g.drawSet(to) })
 				g.rect(a, rnd(float64(i), 7)*H*0.7, b-a, H*(0.15+rnd(float64(i), 4)*0.4), cols[i%len(cols)].Alpha(f32((1-q)*0.85)))
 			})
 		}
+		flush(W)
 	case trPull:
 		g.drawSet(to)
 		a := eio(clamp(p/0.5, 0, 1))
@@ -648,7 +693,7 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 		})
 		g.in(card, func() {
 			g.p.Clip(ui.Rect{X: f32(-W / 2), Y: f32(-H / 2), W: f32(W), H: f32(H)}, 0, func() {
-				g.in(sim{x: -W / 2, y: -H / 2, s: 1}, func() { g.drawSet(from) })
+				g.in(sim{x: -W / 2, y: -H / 2, s: 1}, func() { g.drawPrev(from) })
 			})
 		})
 		if a > 0.001 {
@@ -657,11 +702,26 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 			})
 		}
 	default: // trBlinds
-		g.drawSet(from)
+		g.drawPrev(from)
 		const n = 9
 		bh := H / n
+		// Slats all the way open are drawn together, the new set once.
+		run := -1.0
+		flush := func(end float64) {
+			if run >= 0 {
+				g.p.Clip(ui.Rect{Y: f32(run), W: f32(W), H: f32(end - run)}, 0, func() { g.drawSet(to) })
+				run = -1
+			}
+		}
 		for i := range n {
 			q := eio((p - float64(i)*0.045) / (1 - 0.045*(n-1)))
+			if q >= 1 {
+				if run < 0 {
+					run = float64(i) * bh
+				}
+				continue
+			}
+			flush(float64(i) * bh)
 			if q <= 0 {
 				continue
 			}
@@ -673,6 +733,7 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 				g.rect(0, yc+hh/2-1, W, 2, c)
 			}
 		}
+		flush(H)
 	}
 }
 

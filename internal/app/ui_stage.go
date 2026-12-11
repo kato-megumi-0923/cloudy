@@ -109,6 +109,7 @@ func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
 	// In a quiet part a hot comment takes the middle, the lyrics nearly
 	// gone under it (ui_quiet.go).
 	dim, quiet := a.quietShown(c, box, tr, lines, loaded)
+	a.scene.dim = dim
 	if len(lines) == 0 {
 		box.Children(func() {
 			quietUnder(ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center(), dim).Children(func() {

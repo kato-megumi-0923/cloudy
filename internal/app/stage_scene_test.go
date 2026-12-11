@@ -2,12 +2,14 @@ package app
 
 import (
 	"bytes"
+	"image"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/scene"
 )
 
 // A song is cut into sections end to end, each opening on a shot of no
@@ -91,37 +93,50 @@ func TestSceneSameFrame(t *testing.T) {
 	a, _, _ := playingApp()
 	lines, _ := a.pl.Lyrics()
 	plan := planScene(lines, 200*time.Second)
+	// Sections in turn quiet and loud, for each change to be drawn.
+	for i := range plan.secs {
+		plan.secs[i].role = scene.Role(i % 2 * 2)
+	}
 	var sp sceneSprites
-	at, group, still := 0.0, 0, false
+	at, group, still, off := 0.0, 0, false, false
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
 			plan.size(float64(r.W), float64(r.H), "")
-			g := &sceneG{p: p, W: float64(r.W), H: float64(r.H), a: 1, t: at, still: still,
-				plan: plan, group: group, pal: scenePalette(ui.RGB(90, 140, 220)), art: &artwork{}, sp: &sp, beat: 1}
+			g := &sceneG{p: p, W: float64(r.W), H: float64(r.H), a: 1, t: at, still: still, off: off,
+				plan: plan, group: group, from: group, lyricA: 1, pal: scenePalette(ui.RGB(90, 140, 220)), art: &artwork{}, sp: &sp, beat: 1}
 			g.frame()
 		})
 	}, 480, 320)
-	frame := func(t float64) []byte {
+	frame := func(t float64) *image.RGBA {
 		at = t
 		tt.Frame()
-		return bytes.Clone(tt.Image().Pix)
+		im := *tt.Image()
+		im.Pix = bytes.Clone(im.Pix)
+		return &im
 	}
 	for _, still = range []bool{false, true} {
+		off = false
 		for group = range sceneGroupNames {
 			var times []float64
 			for _, s := range plan.secs {
 				times = append(times, s.start+0.3, s.start+3)
 			}
-			first := make([][]byte, len(times))
+			// Once over first: the glyphs a font falls back to load as
+			// they are first drawn.
+			for _, x := range times {
+				frame(x)
+			}
+			first := make([]*image.RGBA, len(times))
 			for i, x := range times {
 				first[i] = frame(x)
 			}
-			if bytes.Equal(first[0], first[1]) {
+			if pixelsApart(first[0], first[1], 0) == 0 {
 				t.Errorf("group %d, still %v: the stage stood still across a section", group, still)
 			}
 			for i := len(times) - 1; i >= 0; i-- {
-				if !bytes.Equal(first[i], frame(times[i])) {
-					t.Errorf("group %d, still %v: %.1f s drew another frame the second time", group, still, times[i])
+				// The rasterizer may shade a few edge pixels apart.
+				if n := pixelsApart(first[i], frame(times[i]), 0); n > 16 {
+					t.Errorf("group %d, still %v: %.1f s drew another frame the second time: %d pixels apart", group, still, times[i], n)
 				}
 			}
 		}
@@ -134,6 +149,7 @@ func TestSceneMenu(t *testing.T) {
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
 	a.settings.StageStyle = "scene"
+	a.more.wiki = wikiState{track: 7} // none to fetch
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -172,6 +188,7 @@ func BenchmarkSceneFrame(b *testing.B) {
 			a, tt, _ := playingApp()
 			a.nowPlaying, a.npPane = true, paneStage
 			a.settings.StageStyle = style
+			a.more.wiki = wikiState{track: 7} // none to fetch
 			a.pl.Seek(12 * time.Second)
 			tt.Frame()
 			tt.Advance(time.Second)
@@ -182,5 +199,44 @@ func BenchmarkSceneFrame(b *testing.B) {
 				tt.Frame()
 			}
 		})
+	}
+}
+
+// A last line on the song's last second, a group saved out of range, and
+// a song with no lines draw without a fault.
+func TestSceneEdges(t *testing.T) {
+	var lines []lyrics.Line
+	for i, x := range []string{"一", "二", "三"} {
+		l := lyrics.Line{At: time.Duration(i) * time.Second, End: time.Duration(i+1) * time.Second, Text: x}
+		l.Words = lyrics.SpreadWords(x, l.At, l.End)
+		lines = append(lines, l)
+	}
+	for _, p := range []*scenePlan{planScene(lines, 2*time.Second), planScene(nil, 30*time.Second)} {
+		for _, s := range p.secs {
+			for _, sh := range s.shots {
+				if !(sh.hd > 0) {
+					t.Errorf("a shot gives way in %v", sh.hd)
+				}
+			}
+		}
+		var sp sceneSprites
+		at := 0.0
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+				p.size(float64(r.W), float64(r.H), "")
+				g := &sceneG{p: pt, W: float64(r.W), H: float64(r.H), a: 1, t: at, plan: p, lyricA: 1,
+					pal: scenePalette(ui.RGB(200, 80, 90)), art: &artwork{}, sp: &sp, beat: 1}
+				g.frame()
+			})
+		}, 240, 160)
+		for _, at = range []float64{0, 0.5, 1, 1.5, 1.99, 2} {
+			tt.Frame()
+		}
+	}
+	a, _, _ := playingApp()
+	a.settings.SceneSong = map[int64]int{7: 4}
+	a.settings.SceneArtist = map[int64]int{}
+	if g, ok := a.sceneOwnGroup(a.pl.Current()); ok {
+		t.Errorf("group 4 saved for the song: its own group is %d", g)
 	}
 }

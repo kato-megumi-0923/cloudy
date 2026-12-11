@@ -15,13 +15,17 @@ type sceneG struct {
 	W, H  float64
 	t     float64
 	a     float64 // the opacity of what is drawn, multiplied in
-	still bool    // reduced motion: words fade in where they stand
+	still bool    // reduced motion: words fade in where they stand, the sets still
+	off   bool    // no motion: words and sets cut in
 	plan  *scenePlan
 	group int
-	pal   scenePal
-	art   *artwork
-	sp    *sceneSprites
-	beat  float64 // how strongly the beat shows, 0 to 1
+	from  int // the group the section before was shown in
+	// lyricA is how much the words show: little, under a hot comment.
+	lyricA float64
+	pal    scenePal
+	art    *artwork
+	sp     *sceneSprites
+	beat   float64 // how strongly the beat shows, 0 to 1
 }
 
 // A sim is a move, turn and uniform scale: a point goes to (x, y) plus
@@ -142,8 +146,8 @@ func (p *scenePlan) size(w, h float64, family string) {
 	if p.w == w && p.h == h && p.family == family {
 		return
 	}
-	if p.family != family || len(p.texts) > 600 {
-		p.texts = nil
+	if p.family != family {
+		p.texts, p.flashes = nil, nil
 	}
 	p.w, p.h, p.family = w, h, family
 	for si := range p.secs {
@@ -160,13 +164,34 @@ func (p *scenePlan) text(s string) *sceneText {
 	if p.texts == nil {
 		p.texts = map[string]*sceneText{}
 	}
+	t := p.shape(s)
+	p.texts[s] = t
+	return t
+}
+
+// flash is text shown only for a moment, a scramble's passing letters:
+// a few are kept, apart from the song's words.
+func (p *scenePlan) flash(s string) *sceneText {
+	if t, ok := p.texts[s]; ok {
+		return t
+	}
+	if t, ok := p.flashes[s]; ok {
+		return t
+	}
+	if p.flashes == nil || len(p.flashes) >= 64 {
+		p.flashes = map[string]*sceneText{}
+	}
+	t := p.shape(s)
+	p.flashes[s] = t
+	return t
+}
+
+func (p *scenePlan) shape(s string) *sceneText {
 	font := ui.Font{Family: p.family, Size: sceneRef, Weight: sceneWeight}
 	lay := ui.ShapeText(s, font, 0)
 	w, h := lay.Size()
 	m := font.Metrics()
-	t := &sceneText{lay: lay, w: float64(w), base: float64((h-m.Ascent-m.Descent)/2 + m.Ascent)}
-	p.texts[s] = t
-	return t
+	return &sceneText{lay: lay, w: float64(w), base: float64((h-m.Ascent-m.Descent)/2 + m.Ascent)}
 }
 
 // word draws t size big, its middle at (x, y), turned by rot and scaled
@@ -582,9 +607,9 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					if t < s.at-0.05 {
 						continue
 					}
-					gt := g.plan.text(scrambled(s.words[it.wi].text, sd, t))
+					gt := g.plan.flash(scrambled(s.words[it.wi].text, sd, t))
 					if L.column {
-						gt = g.plan.text(scrambled(string([]rune(s.words[it.wi].text)[0]), sd, t))
+						gt = g.plan.flash(scrambled(string([]rune(s.words[it.wi].text)[0]), sd, t))
 					}
 					kx := 1.0
 					if gt.w > 0 && !L.column {
@@ -838,6 +863,12 @@ func (g *sceneG) shotXf(s *sceneShot) shotXf {
 	if s.hasNext {
 		ex = eio((t - s.next) / s.hd)
 	}
+	if g.off {
+		if s.hasNext && t >= s.next {
+			return shotXf{sc: 1}
+		}
+		return shotXf{sc: 1, a: 1}
+	}
 	if g.still {
 		in := 1.0
 		if !s.bridge {
@@ -887,9 +918,12 @@ func (g *sceneG) fl(s *sceneShot, e float64, xf shotXf) sim {
 // handheld once its words are in, and a punch as the main word lands.
 func (g *sceneG) camera(s *sceneShot) sim {
 	t, W, H := g.t, g.W, g.H
-	pr := (t - s.at) / max(s.next-s.at, 0.2)
-	cc := clamp(pr, 0, 1)
-	am := cc*0.5 + eio(cc)*0.5 + max(0, pr-1)*0.35
+	am := 0.0
+	if !g.still {
+		pr := (t - s.at) / max(s.next-s.at, 0.2)
+		cc := clamp(pr, 0, 1)
+		am = cc*0.5 + eio(cc)*0.5 + max(0, pr-1)*0.35
+	}
 	tv := max(W, H) * 0.02
 	fx, fy := math.Cos(s.flow), math.Sin(s.flow)
 	z0 := 1 + rnd(s.seed, 14)*0.02
@@ -964,10 +998,12 @@ func (g *sceneG) drawShots(si int, comp sceneComp, words sceneLine, ink ui.Color
 				if L == nil {
 					return
 				}
-				words(s, L, false, par)
-				for _, p := range pans {
-					g.clipIn(p.f, p.r, p.radius, func() { words(s, L, true, par) })
-				}
+				g.withAlpha(g.lyricA, func() {
+					words(s, L, false, par)
+					for _, p := range pans {
+						g.clipIn(p.f, p.r, p.radius, func() { words(s, L, true, par) })
+					}
+				})
 			})
 		})
 	}
