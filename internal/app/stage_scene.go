@@ -180,6 +180,7 @@ type scenePlan struct {
 	secs     []sceneSection
 	w, h     float64 // the stage the layouts are for
 	family   string
+	amp      float64 // the animation intensity the layouts are for
 	texts    map[string]*sceneText
 	flashes  map[string]*sceneText // passing text, a few kept
 	sets     sceneSetCache
@@ -227,7 +228,7 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, 
 			}
 			t := a.lyricNow(p.Now(), a.pl).Seconds()
 			plan := a.scenePlanFor(tr, lines, dur, t)
-			plan.size(float64(r.W), float64(r.H), a.lyricFamily())
+			plan.size(float64(r.W), float64(r.H), a.lyricFamily(), 1)
 			group, from := a.sceneGroup(tr, lines, art, plan, t)
 			lyricA := 1 - (1-quietFaded)*float64(a.scene.dim)
 			if a.scene.dim > 0.98 {

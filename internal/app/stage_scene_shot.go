@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -78,6 +79,14 @@ func (g *sceneG) in(f sim, fn func()) {
 }
 
 // at is the move what is drawn now takes to the stage.
+// amp is how far things move, at the animation intensity chosen.
+func (g *sceneG) amp() float64 {
+	if g.plan == nil || g.plan.amp == 0 {
+		return 1
+	}
+	return g.plan.amp
+}
+
 func (g *sceneG) at() sim {
 	if g.cur.s == 0 {
 		return sim{s: 1}
@@ -159,30 +168,35 @@ func (g *sceneG) fillPan(p scenePan, c ui.Color) {
 	g.in(p.f, func() { g.p.Fill(p.r, g.col(c), f32(p.radius)) })
 }
 
-// The words are shaped once, at sceneRef, in the lyrics' font, and
-// scaled as they are drawn.
+// The words are measured at sceneRef, in the lyrics' font, and drawn
+// from a shaping at the smallest of sceneTiers that is no smaller than
+// they show, since a glyph scaled up past its shaping blurs and jags.
 const (
 	sceneRef    = 100
 	sceneWeight = 800
 )
 
-// A sceneText is some text shaped at sceneRef: w wide, its baseline base
-// under its top.
+var sceneTiers = [...]float64{sceneRef, sceneRef * 2, sceneRef * 4}
+
+// A sceneText is some text measured at sceneRef: w wide, its baseline
+// base under its top; lays holds its shaping at each tier, made when
+// first drawn that big.
 type sceneText struct {
-	lay     *ui.TextLayout
-	w, base float64
+	s, family string
+	lays      [len(sceneTiers)]*ui.TextLayout
+	w, base   float64
 }
 
-// size makes the plan's layouts for a stage w by h in family, again if
-// it changed.
-func (p *scenePlan) size(w, h float64, family string) {
-	if p.w == w && p.h == h && p.family == family {
+// size makes the plan's layouts for a stage w by h in family, at the
+// animation's amplitude amp, again if one changed.
+func (p *scenePlan) size(w, h float64, family string, amp float64) {
+	if p.w == w && p.h == h && p.family == family && p.amp == amp {
 		return
 	}
 	if p.family != family {
 		p.texts, p.flashes = nil, nil
 	}
-	p.w, p.h, p.family = w, h, family
+	p.w, p.h, p.family, p.amp = w, h, family, amp
 	for si := range p.secs {
 		for _, s := range p.secs[si].shots {
 			s.lays = [sceneSets]*sceneLayout{}
@@ -224,7 +238,22 @@ func (p *scenePlan) shape(s string) *sceneText {
 	lay := ui.ShapeText(s, font, 0)
 	w, h := lay.Size()
 	m := font.Metrics()
-	return &sceneText{lay: lay, w: float64(w), base: float64((h-m.Ascent-m.Descent)/2 + m.Ascent)}
+	return &sceneText{s: s, family: p.family, lays: [len(sceneTiers)]*ui.TextLayout{lay},
+		w: float64(w), base: float64((h-m.Ascent-m.Descent)/2 + m.Ascent)}
+}
+
+// at is t's shaping for drawing it size big, and that shaping's size.
+func (t *sceneText) at(size float64) (*ui.TextLayout, float64) {
+	i := 0
+	// A little past a tier still looks sharp, and keeps an ordinary
+	// line off the bigger shapings.
+	for i < len(sceneTiers)-1 && size > sceneTiers[i]*1.12 {
+		i++
+	}
+	if t.lays[i] == nil {
+		t.lays[i] = ui.ShapeText(t.s, ui.Font{Family: t.family, Size: f32(sceneTiers[i]), Weight: sceneWeight}, 0)
+	}
+	return t.lays[i], sceneTiers[i]
 }
 
 // word draws t size big, its middle at (x, y), turned by rot and scaled
@@ -246,7 +275,10 @@ func (g *sceneG) wordXY(t *sceneText, size, x, y, rot, kx, ky float64, c ui.Colo
 			g.box = [4]float64{min(g.box[0], px), min(g.box[1], py), max(g.box[2], px), max(g.box[3], py)}
 		}
 	}
-	g.p.Transform(tf, 0, 0, func() { g.p.TextLayout(t.lay, f32(-t.w/2), f32(35-t.base), g.col(c)) })
+	lay, tier := t.at(size * max(math.Abs(kx), math.Abs(ky)) * g.at().s)
+	m := tier / sceneRef
+	tf = ui.Scaling(f32(1/m), f32(1/m)).Then(tf)
+	g.p.Transform(tf, 0, 0, func() { g.p.TextLayout(lay, f32(-t.w/2*m), f32((35-t.base)*m), g.col(c)) })
 }
 
 // A sceneItem is a word, or in a column a character, as a shot lays it
@@ -256,7 +288,51 @@ type sceneItem struct {
 	wi           int
 	cx, cy, size float64
 	w            float64
+	rot          float64 // its own lean, in the layout's frame
 	hero         bool
+}
+
+// sceneMess is how far each group's words are let out of line: the
+// paper sets pasted up, the geometric ones kept nearly ruled.
+var sceneMess = [4]float64{0.6, 1.4, 0.35, 1}
+
+// mess is how far set k's words leave their line at the plan's
+// amplitude: little when calm, nearly twice when chaotic.
+func (p *scenePlan) mess(k int) float64 {
+	m := 0.6
+	for gi, sets := range sceneGroups {
+		if slices.Contains(sets[:], k) {
+			m = sceneMess[gi]
+		}
+	}
+	a := p.amp
+	if a == 0 {
+		a = 1
+	}
+	if a < 1 {
+		return m * (1 - (1-a)/0.35*0.75)
+	}
+	return m * (1 + (a-1)/0.35*0.8)
+}
+
+// sceneRows cuts ws into n rows of about as many characters, none empty.
+func sceneRows[T any](ws []T, n int, chars func(T) int) [][]T {
+	n = min(n, len(ws))
+	total := 0
+	for _, w := range ws {
+		total += chars(w)
+	}
+	var rows [][]T
+	from, acc := 0, 0
+	for i, w := range ws {
+		acc += chars(w)
+		left := len(ws) - i - 1
+		if len(rows) < n-1 && (acc*n >= total*(len(rows)+1) || left == n-1-len(rows)) && left > 0 {
+			rows = append(rows, ws[from:i+1])
+			from = i + 1
+		}
+	}
+	return append(rows, ws[from:])
 }
 
 type sceneLayout struct {
@@ -368,10 +444,15 @@ func (g *sceneG) layout(s *sceneShot, k int) *sceneLayout {
 			size, tw float64
 			adv      float64
 		}
+		mess := g.plan.mess(k)
 		ws := make([]wd, len(s.words))
 		for i, w := range s.words {
 			t := g.plan.text(w.text)
 			size := rel(i) * f0
+			if i != s.hero {
+				// Pasted up, the words are cut from type of a few sizes.
+				size *= 1 + (rnd(s.seed, 300+float64(i))-0.5)*0.22*min(mess, 1.5)
+			}
 			tw := t.w * size / sceneRef
 			adv := tw
 			if w.space {
@@ -379,22 +460,18 @@ func (g *sceneG) layout(s *sceneShot, k int) *sceneLayout {
 			}
 			ws[i] = wd{t, i, size, tw, adv}
 		}
-		rows := [][]wd{ws}
-		if mode == modeStack && len(ws) > 1 {
-			total, acc, cut := 0, 0, 1
-			for _, w := range s.words {
-				total += len([]rune(w.text))
+		n := 1
+		switch {
+		case mode == modeStack:
+			n = 2
+		case mess >= 0.9 && len(ws) >= 5:
+			// A long line, loose enough, breaks into ragged rows.
+			n = 2
+			if len(ws) >= 8 && mess >= 1.2 {
+				n = 3
 			}
-			for i, w := range s.words {
-				acc += len([]rune(w.text))
-				if acc*2 >= total {
-					cut = i + 1
-					break
-				}
-			}
-			cut = min(max(cut, 1), len(ws)-1)
-			rows = [][]wd{ws[:cut], ws[cut:]}
 		}
+		rows := sceneRows(ws, n, func(w wd) int { return len([]rune(s.words[w.wi].text)) })
 		rowW := func(r []wd) float64 {
 			w := 0.0
 			for _, x := range r {
@@ -416,7 +493,10 @@ func (g *sceneG) layout(s *sceneShot, k int) *sceneLayout {
 		sc := min(1, maxW/max(widest, 1))
 		L.f = f0 * sc
 		rowH := make([]float64, len(rows))
-		totH := 0.0
+		// Rows set out of line need room between them not to run into
+		// each other.
+		gap := f0 * sc * 0.14 * mess
+		totH := gap * float64(len(rows)-1)
 		for ri, r := range rows {
 			for _, x := range r {
 				rowH[ri] = max(rowH[ri], x.size*sc*1.02)
@@ -425,21 +505,32 @@ func (g *sceneG) layout(s *sceneShot, k int) *sceneLayout {
 		}
 		top := -totH / 2
 		for ri, r := range rows {
-			shift := 0.0
+			fr := float64(ri)
+			// Rows step out to either side, each off by a little more, and
+			// lean their own way; in them each word leans and sits a little
+			// off the line, so a line reads as pasted up, not typed.
+			shift := (rnd(s.seed, 120+fr) - 0.5) * W * 0.06 * mess
 			if len(rows) > 1 {
-				shift = W * 0.05
-				if ri == 0 {
-					shift = -W * 0.05
-				}
+				shift += W * 0.05 * (fr*2/float64(len(rows)-1) - 1)
 			}
+			rr := (rnd(s.seed, 130+fr) - 0.5) * 0.06 * mess
 			x := -rowW(r)*sc/2 + shift
 			base := top + rowH[ri]*0.86
+			rcx, rcy := shift, top+rowH[ri]/2
+			c, sn := math.Cos(rr), math.Sin(rr)
 			for _, w := range r {
 				size, tw := w.size*sc, w.tw*sc
-				L.items = append(L.items, sceneItem{t: w.t, wi: w.wi, cx: x + tw/2, cy: base - size*0.35, size: size, w: tw, hero: w.wi == s.hero})
+				fw := float64(w.wi)
+				wr := (rnd(s.seed, 140+fw) - 0.5) * 0.07 * mess
+				if w.wi == s.hero {
+					wr *= 0.5
+				}
+				dx, dy := x+tw/2-rcx, base-size*0.35+(rnd(s.seed, 160+fw)-0.5)*size*0.1*mess-rcy
+				L.items = append(L.items, sceneItem{t: w.t, wi: w.wi, cx: rcx + dx*c - dy*sn, cy: rcy + dx*sn + dy*c,
+					size: size, w: tw, rot: rr + wr, hero: w.wi == s.hero})
 				x += w.adv * sc
 			}
-			top += rowH[ri]
+			top += rowH[ri] + gap
 		}
 		if mode == modeTilt {
 			L.rot = s.lean * (0.13 + rnd(s.seed, 42)*0.1)
@@ -552,7 +643,7 @@ func (g *sceneG) spread(w *sceneWord, s *sceneShot) float64 {
 		return 0
 	}
 	rs := max(w.end, w.start+0.3)
-	return 0.055 * eio((g.t-rs)/max(s.next-rs, 0.3))
+	return 0.055 * g.amp() * eio((g.t-rs)/max(s.next-rs, 0.3))
 }
 
 // sceneGlyphs are the characters words scramble through.
@@ -615,9 +706,10 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 				hp = heroPop(u)
 			}
 			put := func(txt *sceneText, k, ox, oy, r float64, c ui.Color, a float64) {
-				g.withAlpha(a, func() { g.word(txt, it.size, x+ox, y+oy, r, k, c) })
+				g.withAlpha(a, func() { g.word(txt, it.size, x+ox, y+oy, r+it.rot, k, c) })
 			}
-			box := func(fn func()) { g.in(simT(x, y), fn) }
+			at := sim{x: x, y: y, r: it.rot, s: 1}
+			box := func(fn func()) { g.in(at, fn) }
 			// The main word of a dark set lands in red and cyan, coming
 			// together.
 			rgb := func(k, a float64, flip float64) {
@@ -627,7 +719,7 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 				o := it.size * 0.07 * math.Exp(-u*9) * g.beat
 				for j, cc := range []ui.Color{ui.Hex("#ff2d55"), ui.Hex("#19d3ff")} {
 					d := o * float64(j*2-1)
-					g.withAlpha(0.85*a, func() { g.wordXY(it.t, it.size, x+d, y, 0, k*flip, k, cc) })
+					g.withAlpha(0.85*a, func() { g.wordXY(it.t, it.size, x+d, y, it.rot, k*flip, k, cc) })
 				}
 			}
 			if g.still {
@@ -658,7 +750,7 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					if gt.w > 0 && !L.column {
 						kx = min(1, it.w/(gt.w*it.size/sceneRef))
 					}
-					g.withAlpha(0.32, func() { g.wordXY(gt, it.size, x, y, 0, kx, 1, col) })
+					g.withAlpha(0.32, func() { g.wordXY(gt, it.size, x, y, it.rot, kx, 1, col) })
 					continue
 				}
 				put(it.t, hp*mix(1.12, 1, eoc(u/0.12)), 0, 0, 0, cc, 1)
@@ -738,7 +830,7 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					if side < 0 {
 						top = -hh
 					}
-					g.clipIn(simT(x, y), ui.Rect{X: f32(-hw), Y: f32(top), W: f32(2 * hw), H: f32(hh + 0.5)}, 0, func() {
+					g.clipIn(at, ui.Rect{X: f32(-hw), Y: f32(top), W: f32(2 * hw), H: f32(hh + 0.5)}, 0, func() {
 						put(it.t, hp, side*off, 0, 0, cc, clamp(e*3, 0, 1))
 					})
 				}
@@ -748,7 +840,7 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					continue
 				}
 				e := backOut(p)
-				fx, fy, fr := (rnd(sd, 4)-0.5)*g.W*0.55, (rnd(sd, 5)-0.5)*g.H*0.55, (rnd(sd, 6)-0.5)*3
+				fx, fy, fr := (rnd(sd, 4)-0.5)*g.W*0.55*g.amp(), (rnd(sd, 5)-0.5)*g.H*0.55*g.amp(), (rnd(sd, 6)-0.5)*3*g.amp()
 				c := col
 				if sung {
 					c = cc
@@ -797,13 +889,13 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 				sx := max(0.02, math.Sin(e*math.Pi/2))
 				fa := clamp(e*4, 0, 1)
 				rgb(hp, fa, sx)
-				g.withAlpha(fa, func() { g.wordXY(it.t, it.size, x, y, 0, sx*hp, hp, cc) })
+				g.withAlpha(fa, func() { g.wordXY(it.t, it.size, x, y, it.rot, sx*hp, hp, cc) })
 			default: // enSlam
 				if !sung {
 					continue
 				}
 				e := eoc(u / 0.18)
-				sc := 1 + (1-e)*0.6
+				sc := 1 + (1-e)*0.6*g.amp()
 				if e < 1 {
 					put(it.t, sc*1.25, 0, 0, 0, cc, (1-e)*0.25)
 				}

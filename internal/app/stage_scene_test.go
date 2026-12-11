@@ -101,7 +101,7 @@ func TestSceneSameFrame(t *testing.T) {
 	at, group, still, off := 0.0, 0, false, false
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
-			plan.size(float64(r.W), float64(r.H), "")
+			plan.size(float64(r.W), float64(r.H), "", 1)
 			g := &sceneG{p: p, W: float64(r.W), H: float64(r.H), a: 1, t: at, still: still, off: off,
 				plan: plan, group: group, from: group, lyricA: 1, pal: scenePalette(ui.RGB(90, 140, 220)), art: &artwork{}, sp: &sp, beat: 1}
 			g.frame()
@@ -223,7 +223,7 @@ func TestSceneEdges(t *testing.T) {
 		at := 0.0
 		tt := ui.NewTester(func(c *ui.Context) {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Draw(func(pt *ui.Painter, r ui.Rect) {
-				p.size(float64(r.W), float64(r.H), "")
+				p.size(float64(r.W), float64(r.H), "", 1)
 				g := &sceneG{p: pt, W: float64(r.W), H: float64(r.H), a: 1, t: at, plan: p, lyricA: 1,
 					pal: scenePalette(ui.RGB(200, 80, 90)), art: &artwork{}, sp: &sp, beat: 1}
 				g.frame()
