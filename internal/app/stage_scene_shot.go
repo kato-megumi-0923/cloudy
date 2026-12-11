@@ -36,6 +36,11 @@ type sceneG struct {
 	// again cut to them, and the GPU cuts only the innermost turned clip
 	// itself (a turned one in another is a mask rasterized each frame).
 	panned bool
+	// letters, when a set gives it, draws the main word in the set's own
+	// type, in place of word; misreg, when not clear, prints every word a
+	// second time in it, a little off, as a press out of register does.
+	letters func(it *sceneItem, x, y, rot, k float64, c ui.Color)
+	misreg  ui.Color
 }
 
 // A sim is a move, turn and uniform scale: a point goes to (x, y) plus
@@ -706,7 +711,18 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 				hp = heroPop(u)
 			}
 			put := func(txt *sceneText, k, ox, oy, r float64, c ui.Color, a float64) {
-				g.withAlpha(a, func() { g.word(txt, it.size, x+ox, y+oy, r+it.rot, k, c) })
+				g.withAlpha(a, func() {
+					x, y, r := x+ox, y+oy, r+it.rot
+					if g.misreg.A > 0 {
+						d := it.size * 0.025
+						g.word(txt, it.size, x+d, y+d*0.6, r, k, g.misreg)
+					}
+					if it.hero && g.letters != nil && txt == it.t {
+						g.letters(it, x, y, r, k, c)
+						return
+					}
+					g.word(txt, it.size, x, y, r, k, c)
+				})
 			}
 			at := sim{x: x, y: y, r: it.rot, s: 1}
 			box := func(fn func()) { g.in(at, fn) }
