@@ -188,6 +188,12 @@ type settings struct {
 	// LyricShift is how many milliseconds a song's lyrics run early, by its
 	// ID, where they don't keep time with it.
 	LyricShift map[int64]int `json:"lyricShift,omitempty"`
+	// SceneSong and SceneArtist are the group of sets 换景 sets a song in,
+	// as the listener chose it for the song or for its first artist, by
+	// their IDs: 0 安静, 1 复古纸感, 2 几何科技, 3 流行高能. A song's own
+	// comes first.
+	SceneSong   map[int64]int `json:"sceneSong,omitempty"`
+	SceneArtist map[int64]int `json:"sceneArtist,omitempty"`
 	// DeskLyrics shows the lyrics in a window of their own, over the others,
 	// at DeskX and DeskY, or at the foot of the screen, DeskScale of their
 	// size as designed. DeskLock lets the pointer through them.

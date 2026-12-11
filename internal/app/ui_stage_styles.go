@@ -25,6 +25,7 @@ var stageStyles = []struct{ id, label string }{
 	{"tilt", "倾诉"},
 	{"chisu", "尺素"},
 	{"cadenza", "心象"},
+	{"scene", "换景"},
 }
 
 // stageStyleButton names the stage's style, and opens the menu of the
@@ -58,8 +59,11 @@ func (a *app) stageStyleButton(c *ui.Context) {
 		}})
 	}
 	groups := [][]menuAction{styles}
-	if a.settings.StageStyle == "chisu" {
+	switch a.settings.StageStyle {
+	case "chisu":
 		groups = append(groups, a.chisuMenu())
+	case "scene":
+		groups = append(groups, a.sceneMenu())
 	}
 	a.menuBelow(b, false, append(groups, []menuAction{{label: "火花", checked: a.settings.StageSparks, do: func() {
 		a.settings.StageSparks = !a.settings.StageSparks
