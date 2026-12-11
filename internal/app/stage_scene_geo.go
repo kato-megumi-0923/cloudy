@@ -163,7 +163,7 @@ func (g *sceneG) drawDebris(si int) {
 			p = pan(f, x-w/2, L.bcy()-h/2, w, h, 0)
 		default:
 			z := max(L.bw(), L.bh()) * 1.05 * e
-			f = f.of(sim{x: L.bcx() + z*0.5, y: L.bcy() + z*0.42, r: 0.38 + math.Sin(t*0.4+ph)*0.05*dr, s: 1})
+			f = f.of(sim{x: L.bcx() + z*0.5, y: L.bcy() + z*0.42, r: s.lean * (0.38 + math.Sin(t*0.4+ph)*0.05*dr), s: 1})
 			p = pan(f, -z/2, -z/2, z, z, 0)
 		}
 		g.fillPan(p, plate)
@@ -226,7 +226,7 @@ func (g *sceneG) drawGrid(si int) {
 		default:
 			// The plate leans along the original shear's long edge.
 			w, h := L.bw()*0.7*e, L.bh()*1.5
-			f = f.of(sim{x: L.bcx() + L.bw()*0.2, y: L.bcy(), r: math.Atan(0.35), s: 1})
+			f = f.of(sim{x: L.bcx() + L.bw()*0.2, y: L.bcy(), r: s.lean * math.Atan(0.35), s: 1})
 			p = pan(f, -w/2, -h/2, w, h, 0)
 		}
 		g.fillPan(p, neon)

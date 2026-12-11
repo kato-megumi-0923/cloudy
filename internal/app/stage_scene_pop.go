@@ -79,47 +79,49 @@ func (g *sceneG) drawSplit(si int) {
 	}, b)
 }
 
-type sceneRay struct {
-	outerX0, outerY0, outerX1, outerY1 float64
-	innerX, innerY, reach              float64
-}
+// A sceneRay is a ray of 波普's burst: its angle, its half width in
+// radians at the rim, and how far out it starts, in the burst's base.
+type sceneRay struct{ angle, w, reach float64 }
 
-type sceneRays struct {
-	rays         [64]sceneRay
-	path         ui.Path
-	base, rim, e float64
-}
-
-func (g *sceneG) popRays(seed, base, rim, e float64) *ui.Path {
+func (g *sceneG) popRays(seed float64) *[64]sceneRay {
 	c := g.setCache()
 	if c.rays == nil {
-		c.rays = make(map[float64]*sceneRays)
+		c.rays = make(map[float64]*[64]sceneRay)
 	}
 	a := c.rays[seed]
 	if a == nil {
-		a = new(sceneRays)
-		for i := range a.rays {
+		a = new([64]sceneRay)
+		for i := range a {
 			j := float64(i)
-			angle := j/64*math.Pi*2 + rnd(seed, j)*0.04
-			w := 0.004 + rnd(seed, j+70)*0.012
-			y0, x0 := math.Sincos(angle - w)
-			y1, x1 := math.Sincos(angle + w)
-			y, x := math.Sincos(angle)
-			a.rays[i] = sceneRay{x0, y0, x1, y1, x, y, 1 + rnd(seed, j+140)*0.5}
+			a[i] = sceneRay{j/64*math.Pi*2 + rnd(seed, j)*0.04, 0.004 + rnd(seed, j+70)*0.012, 1 + rnd(seed, j+140)*0.5}
 		}
 		c.rays[seed] = a
 	}
-	if a.base != base || a.rim != rim || a.e != e {
-		a.base, a.rim, a.e = base, rim, e
-		a.path.Reset()
-		for _, r := range a.rays {
-			inner := base*r.reach + (1-e)*rim*0.4
-			a.path.MoveTo(f32(r.outerX0*rim), f32(r.outerY0*rim)).
-				LineTo(f32(r.innerX*inner), f32(r.innerY*inner)).
-				LineTo(f32(r.outerX1*rim), f32(r.outerY1*rim)).Close()
+	return a
+}
+
+// sceneWedge is a ray's shape, rayLen long and rayHalf wide each way at
+// its end, which every ray stretches: the burst is filled from one small
+// mask, where a path of all its rays would take one as big as the stage.
+var sceneWedge = func() *ui.Path {
+	var p ui.Path
+	p.MoveTo(0, 0).LineTo(rayLen, -rayHalf).LineTo(rayLen, rayHalf).Close()
+	return &p
+}()
+
+const rayLen, rayHalf = 256, 24
+
+// drawRays draws the burst of rays from base out past rim.
+func (g *sceneG) drawRays(rays *[64]sceneRay, base, rim float64, c ui.Color) {
+	for _, r := range rays {
+		inner := base * r.reach
+		l := rim*math.Cos(r.w) - inner
+		if l <= 0 {
+			continue
 		}
+		t := ui.Scaling(f32(l/rayLen), f32(rim*math.Sin(r.w)/rayHalf)).Then(ui.Translation(f32(inner), 0)).Then(ui.Rotation(f32(r.angle * 180 / math.Pi)))
+		g.p.Transform(t, 0, 0, func() { g.p.FillPath(sceneWedge, g.col(c)) })
 	}
-	return &a.path
 }
 
 // comicPanel puts a white border behind the black panel's edge.
@@ -136,14 +138,10 @@ func (g *sceneG) drawPop(si int) {
 	W, H, t, dr := g.W, g.H, g.t, g.drift()
 	ink, bg := ui.Hex("#111111"), g.pal.bg
 	g.fillBg(bg)
-	step, pulse := max(14, min(W, H)*0.03), 1+g.pulse()*0.5
-	dots := ink.Alpha(0.12)
-	for row := 0; float64(row)*step < H+step; row++ {
-		y := float64(row) * step
-		r := step * 0.16 * pulse * (0.5 + y/H*0.7)
-		for x := float64(row%2) * step / 2; x < W+step; x += step {
-			g.circle(x, y, r, dots)
-		}
+	dots, pulse := g.sp.dotsBitmaps(W, H, max(14, min(W, H)*0.03)), g.pulse()
+	g.image(dots[0], ui.Rect{}, 0, 0, W, H, false, ink.Alpha(f32(0.12*(1-pulse))))
+	if pulse > 0.01 {
+		g.image(dots[1], ui.Rect{}, 0, 0, W, H, false, ink.Alpha(f32(0.12*pulse)))
 	}
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, _ [2]float64) []scenePan {
 		x, y, base := W/2, H/2, min(W, H)*0.2
@@ -153,8 +151,8 @@ func (g *sceneG) drawPop(si int) {
 		flow := g.fl(s, 1, xf)
 		if e := g.stag(s, 0, 0.3); e > 0 {
 			f := flow.of(sim{x: x, y: y, r: t*0.12*dr + rnd(s.seed, 61)*6, s: 1})
-			p := g.popRays(s.seed, base, math.Hypot(W, H), e)
-			g.in(f, func() { g.p.FillPath(p, g.col(ink.Alpha(0.55))) })
+			// They fade in rather than grow.
+			g.in(f, func() { g.drawRays(g.popRays(s.seed), base, math.Hypot(W, H), ink.Alpha(f32(0.55*e))) })
 		}
 		e := g.stag(s, 0.02, 0.35)
 		if L == nil || e <= 0 {
@@ -165,11 +163,15 @@ func (g *sceneG) drawPop(si int) {
 		switch s.idx % 3 {
 		case 0:
 			x := L.bcx() + math.Sin(t*0.6+ph)*L.f*0.2*dr
-			f = f.of(sim{x: x, y: L.bcy(), r: 0.32, s: 1})
+			f = f.of(sim{x: x, y: L.bcy(), r: 0.32 * s.lean, s: 1})
 			p = pan(f, 0, -H, W*1.4*e, H*2, 0)
 		case 1:
-			r := max(L.bw()*0.36, L.bh()*0.95) * e
-			f = f.of(sim{x: L.x1 - L.bw()*0.18, y: L.bcy() - L.bh()*0.15, r: t*0.2*dr + ph, s: 1})
+			// The star is drawn at a size of its own and scaled to the
+			// shot's, and grows by its scale: its masks stay small and the
+			// same throughout.
+			const r = 280.0
+			k := max(L.bw()*0.36, L.bh()*0.95) / r
+			f = f.of(sim{x: L.x1 - L.bw()*0.18, y: L.bcy() - L.bh()*0.15, r: t*0.2*dr + ph, s: e * k})
 			const n = 28
 			var star ui.Path
 			star.MoveTo(f32(r*(1+rnd(s.seed, 0)*0.18)), 0)
@@ -182,7 +184,7 @@ func (g *sceneG) drawPop(si int) {
 			}
 			star.Close().Join(ui.MiterJoin).MiterLimit(10)
 			g.in(f, func() {
-				g.p.StrokePath(&star, 10, g.col(white))
+				g.p.StrokePath(&star, f32(10/k), g.col(white))
 				g.p.FillPath(&star, g.col(ink))
 			})
 			core := r * 0.62
@@ -210,8 +212,11 @@ func slabScheme(s *sceneShot) bool {
 // slabShape draws a growing slab with a slanted tip and returns the
 // rectangular body through which the words can be redrawn.
 func (g *sceneG) slabShape(f sim, h, e, tip float64, c ui.Color) scenePan {
+	// It slides in from beyond the stage's edge rather than grows: a
+	// path that keeps its shape is filled from a mask made once.
 	length := math.Hypot(g.W, g.H) * 1.3
-	x0, x1 := -length/2, mix(-length/2, length/2, e)
+	x0, x1 := -length/2, length/2
+	f = f.of(simT((e-1)*length, 0))
 	if e > 0 {
 		var path ui.Path
 		path.MoveTo(f32(x0), f32(-h/2)).LineTo(f32(x1+tip), f32(-h/2)).
@@ -236,7 +241,7 @@ func (g *sceneG) slabInterlude(si int, ink ui.Color) {
 	g.slabShape(sim{x: W / 2, y: H * 0.5, r: -0.32, s: 1}, H*0.12, e, H*0.06, g.pal.slab)
 }
 
-// drawFull is 满屏: bands cross the words, and an angled wipe changes the
+// drawFull is 满屏: bands cross the words, and a wipe changes the
 // colors between lines.
 func (g *sceneG) drawFull(si int) {
 	cur, last, _ := g.shotState(si)
@@ -248,18 +253,21 @@ func (g *sceneG) drawFull(si int) {
 	}
 	W, H := g.W, g.H
 	g.renderFull(si, cur, oldScheme)
-	const sl = 0.45
-	x := mix(-H*sl/2, W+H*sl/2+14, eio(u/0.45))
-	w := W*3 + H
-	f := sim{x: x, y: H / 2, r: -math.Atan(sl), s: 1}
-	g.clipIn(f, ui.Rect{X: f32(-w), Y: f32(-H * 2), W: f32(w), H: f32(H * 4)}, 0, func() {
+	// A straight wipe, from the left or the right line by line: a turned
+	// one would cut the whole set through a mask made again each frame.
+	x := mix(0, W+14, eio(u/0.45))
+	at, edge := 0.0, x-12
+	if cur.idx%2 != 0 {
+		at, edge = W-x, W-x
+	}
+	g.p.Clip(ui.Rect{X: f32(at), W: f32(x), H: f32(H)}, 0, func() {
 		g.renderFull(si, cur, newScheme)
 	})
 	c := g.pal.bg
 	if !newScheme {
 		c = g.pal.ink
 	}
-	g.in(f, func() { g.rect(-12/math.Hypot(1, sl), -H*2, 12/math.Hypot(1, sl), H*4, c) })
+	g.rect(edge, 0, 12, H, c)
 }
 
 func (g *sceneG) renderFull(si int, cur *sceneShot, inverse bool) {
@@ -307,7 +315,7 @@ func (g *sceneG) renderFull(si int, cur *sceneShot, inverse bool) {
 		f := g.fl(s, 1, xf).of(sim{x: L.cx, y: L.cy, r: a, s: 1})
 		g.slabShape(f.of(simT(0, -side*h*0.66)), h*0.16, small, h*0.08, g.pal.slab)
 		off := side*h*0.3 + math.Sin(t*0.8+rnd(s.seed, 29)*6)*h*0.12*dr + shake
-		p := g.slabShape(f.of(simT(0, off)), h, e, h*0.5*e, ink)
+		p := g.slabShape(f.of(simT(0, off)), h, e, h*0.5, ink)
 		g.slabBurst(s, L)
 		g.heroFrame(setFull, s, true, g.pal.b, par)
 		if e <= 0 {

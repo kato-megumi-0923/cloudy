@@ -26,6 +26,15 @@ type sceneG struct {
 	art    *artwork
 	sp     *sceneSprites
 	beat   float64 // how strongly the beat shows, 0 to 1
+	// cur is the move what is drawn takes to the stage, g.in's together;
+	// box, while boxing, grows to hold the words drawn, on the stage.
+	cur    sim
+	box    [4]float64
+	boxing bool
+	// cut counts the clips clipIn has drawn in: the GPU cuts only the
+	// innermost turned clip itself, a turned one in another is a mask
+	// rasterized each frame.
+	cut int
 }
 
 // A sim is a move, turn and uniform scale: a point goes to (x, y) plus
@@ -62,7 +71,27 @@ func (g *sceneG) in(f sim, fn func()) {
 	if f.s <= 0 {
 		return
 	}
+	saved := g.cur
+	g.cur = g.at().of(f)
 	g.p.Transform(f.transform(), 0, 0, fn)
+	g.cur = saved
+}
+
+// at is the move what is drawn now takes to the stage.
+func (g *sceneG) at() sim {
+	if g.cur.s == 0 {
+		return sim{s: 1}
+	}
+	return g.cur
+}
+
+// boxed returns the box on the stage of the words fn draws, empty when it
+// draws none.
+func (g *sceneG) boxed(fn func()) [4]float64 {
+	g.box, g.boxing = [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}, true
+	fn()
+	g.boxing = false
+	return g.box
 }
 
 // clipIn clips what fn draws, where it is, to the rounded rect r in the
@@ -71,7 +100,9 @@ func (g *sceneG) clipIn(f sim, r ui.Rect, radius float64, fn func()) {
 	if f.s <= 0 {
 		return
 	}
+	g.cut++
 	g.in(f, func() { g.p.Clip(r, f32(radius), func() { g.in(f.inv(), fn) }) })
+	g.cut--
 }
 
 // withAlpha draws fn k as opaque.
@@ -108,7 +139,9 @@ func (g *sceneG) line(x0, y0, x1, y1, width float64, c ui.Color) {
 
 // fillBg fills the stage and a margin around it, for the camera's moves
 // not to show its edges.
-func (g *sceneG) fillBg(c ui.Color) { g.rect(-g.W*0.15, -g.H*0.15, g.W*1.3, g.H*1.3, c) }
+func (g *sceneG) fillBg(c ui.Color) {
+	g.rect(-g.W*0.15, -g.H*0.15, g.W*1.3, g.H*1.3, c)
+}
 
 // A scenePan is a panel a composition puts under the words: the words
 // over it are drawn again in the panel's colors.
@@ -203,6 +236,15 @@ func (g *sceneG) word(t *sceneText, size, x, y, rot, k float64, c ui.Color) {
 func (g *sceneG) wordXY(t *sceneText, size, x, y, rot, kx, ky float64, c ui.Color) {
 	s := size / sceneRef
 	tf := ui.Scaling(f32(s*kx), f32(s*ky)).Then(ui.Rotation(f32(rot * 180 / math.Pi))).Then(ui.Translation(f32(x), f32(y)))
+	if g.boxing {
+		// Its letters reach about 0.8 of the size up and down.
+		hw, hh := t.w/2*s*math.Abs(kx), sceneRef*0.8*s*math.Abs(ky)
+		c, sn := math.Cos(rot), math.Sin(rot)
+		for _, d := range [4][2]float64{{-hw, -hh}, {hw, -hh}, {-hw, hh}, {hw, hh}} {
+			px, py := g.at().apply(x+c*d[0]-sn*d[1], y+sn*d[0]+c*d[1])
+			g.box = [4]float64{min(g.box[0], px), min(g.box[1], py), max(g.box[2], px), max(g.box[3], py)}
+		}
+	}
 	g.p.Transform(tf, 0, 0, func() { g.p.TextLayout(t.lay, f32(-t.w/2), f32(35-t.base), g.col(c)) })
 }
 
@@ -399,9 +441,9 @@ func (g *sceneG) layout(s *sceneShot, k int) *sceneLayout {
 			top += rowH[ri]
 		}
 		if mode == modeTilt {
-			L.rot = -0.19
+			L.rot = s.lean * (0.13 + rnd(s.seed, 42)*0.1)
 			if k == setStrands {
-				L.rot = 0.13
+				L.rot = s.lean * (0.08 + rnd(s.seed, 42)*0.08)
 			}
 		}
 	}
@@ -678,13 +720,22 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					put(it.t, hp, 0, 0, 0, cc, 1)
 					continue
 				}
+				if g.cut > 0 {
+					// In a panel's cut the halves would cut again (cut):
+					// the word only fades in there.
+					put(it.t, hp, 0, 0, 0, cc, clamp(e*3, 0, 1))
+					continue
+				}
 				off := (1 - e) * it.size * 0.6
+				// Each half is cut to the word's own box; they overlap by a
+				// pixel, or their soft edges would leave a seam.
+				hw, hh := it.w*hp/2+off+4, it.size*hp*0.85
 				for _, side := range [2]float64{-1, 1} {
-					top := 0.0
+					top := -0.5
 					if side < 0 {
-						top = -it.size * 1.5
+						top = -hh
 					}
-					g.clipIn(simT(x, y), ui.Rect{X: f32(-it.w*2 - off), Y: f32(top), W: f32(it.w*4 + off*2), H: f32(it.size * 1.5)}, 0, func() {
+					g.clipIn(simT(x, y), ui.Rect{X: f32(-hw), Y: f32(top), W: f32(2 * hw), H: f32(hh + 0.5)}, 0, func() {
 						put(it.t, hp, side*off, 0, 0, cc, clamp(e*3, 0, 1))
 					})
 				}
@@ -972,6 +1023,17 @@ func (g *sceneG) shotFrame(s *sceneShot, xf shotXf) sim {
 	return simT(x+xf.x, y+xf.y).of(sim{s: xf.sc}).of(simT(-x, -y)).of(g.camera(s))
 }
 
+// panBox is the box on the stage of r in the frame f.
+func (g *sceneG) panBox(f sim, r ui.Rect) [4]float64 {
+	b := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	x, y, w, h := float64(r.X), float64(r.Y), float64(r.W), float64(r.H)
+	for _, d := range [4][2]float64{{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}} {
+		px, py := f.apply(d[0], d[1])
+		b = [4]float64{min(b[0], px), min(b[1], py), max(b[2], px), max(b[3], py)}
+	}
+	return b
+}
+
 // drawShots draws the shots of section si in view: each one's
 // composition, its words, and the words over its panels again in their
 // colors.
@@ -988,22 +1050,63 @@ func (g *sceneG) drawShots(si int, comp sceneComp, words sceneLine, ink ui.Color
 		}
 		g.withAlpha(xf.a, func() {
 			f := g.shotFrame(s, xf)
+			par := [2]float64{xf.x, xf.y}
+			var L *sceneLayout
+			var pans []scenePan
+			var box [4]float64
 			g.in(f, func() {
-				var L *sceneLayout
 				if len(s.words) > 0 {
 					L = g.layout(s, k)
 				}
-				par := [2]float64{xf.x, xf.y}
-				pans := comp(s, L, xf, par)
-				if L == nil {
-					return
+				pans = comp(s, L, xf, par)
+				if L != nil {
+					g.withAlpha(g.lyricA, func() { box = g.boxed(func() { words(s, L, false, par) }) })
 				}
-				g.withAlpha(g.lyricA, func() {
-					words(s, L, false, par)
-					for _, p := range pans {
-						g.clipIn(p.f, p.r, p.radius, func() { words(s, L, true, par) })
+			})
+			if L == nil {
+				return
+			}
+			// The words again over each panel, cut to it. A turned cut is
+			// drawn through a mask made again each frame it moves, as big
+			// as what it holds: a straight cut to the words where they
+			// cross the panel keeps it small.
+			base := g.at()
+			g.withAlpha(g.lyricA, func() {
+				for _, p := range pans {
+					inv := func() { g.in(f, func() { g.clipIn(p.f, p.r, p.radius, func() { words(s, L, true, par) }) }) }
+					if base.r != 0 || base.s != 1 {
+						// Inside a turned transition: as it is.
+						inv()
+						continue
 					}
-				})
+					b := g.panBox(base.of(f).of(p.f), p.r)
+					x0, y0 := max(box[0], b[0], 0)-2, max(box[1], b[1], 0)-2
+					x1, y1 := min(box[2], b[2], g.W)+2, min(box[3], b[3], g.H)+2
+					if x1 <= x0 || y1 <= y0 {
+						continue
+					}
+					// Where the words are all in the panel, or all out of it,
+					// they need no turned cut.
+					pf := base.of(f).of(p.f).inv()
+					var lx, ly [4]float64
+					for i, d := range [4][2]float64{{box[0], box[1]}, {box[2], box[1]}, {box[0], box[3]}, {box[2], box[3]}} {
+						lx[i], ly[i] = pf.apply(d[0], d[1])
+					}
+					rx0, ry0 := float64(p.r.X), float64(p.r.Y)
+					rx1, ry1 := rx0+float64(p.r.W), ry0+float64(p.r.H)
+					if max(lx[0], lx[1], lx[2], lx[3]) <= rx0 || min(lx[0], lx[1], lx[2], lx[3]) >= rx1 ||
+						max(ly[0], ly[1], ly[2], ly[3]) <= ry0 || min(ly[0], ly[1], ly[2], ly[3]) >= ry1 {
+						continue
+					}
+					rd := p.radius
+					if min(lx[0], lx[1], lx[2], lx[3]) >= rx0+rd && max(lx[0], lx[1], lx[2], lx[3]) <= rx1-rd &&
+						min(ly[0], ly[1], ly[2], ly[3]) >= ry0+rd && max(ly[0], ly[1], ly[2], ly[3]) <= ry1-rd {
+						inv = func() { g.in(f, func() { words(s, L, true, par) }) }
+					}
+					x0, y0 = math.Floor(x0)-base.x, math.Floor(y0)-base.y
+					x1, y1 = math.Ceil(x1)-base.x, math.Ceil(y1)-base.y
+					g.p.Clip(ui.Rect{X: f32(x0), Y: f32(y0), W: f32(x1 - x0), H: f32(y1 - y0)}, 0, inv)
+				}
 			})
 		})
 	}

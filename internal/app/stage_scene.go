@@ -132,19 +132,22 @@ func sceneDark(set int) bool {
 // A sceneShot is a part of a line, cut at its words, or a section's
 // opening shot of no words.
 type sceneShot struct {
-	bridge     bool
-	sec        int
-	line       int     // the line it is of, -1 for a bridge
-	at, next   float64 // when it comes in, and the next one does
-	t0         float64 // when its composition starts to build
-	hd         float64 // how long it takes to give way to the next
-	words      []sceneWord
-	hero       int  // its main word: the one held longest
-	main       bool // it holds its line's main word
-	first      bool // it opens its line
-	lidx, idx  int  // its line's place in the section, and its own
-	seed       float64
-	flow       float64 // the way it moves, in radians
+	bridge    bool
+	sec       int
+	line      int     // the line it is of, -1 for a bridge
+	at, next  float64 // when it comes in, and the next one does
+	t0        float64 // when its composition starts to build
+	hd        float64 // how long it takes to give way to the next
+	words     []sceneWord
+	hero      int  // its main word: the one held longest
+	main      bool // it holds its line's main word
+	first     bool // it opens its line
+	lidx, idx int  // its line's place in the section, and its own
+	seed      float64
+	flow      float64 // the way it moves, in radians
+	// lean is the way it leans, 1 or -1: a tilted line and the panels
+	// about it lean one way, the next shot's the other.
+	lean       float64
 	hasNext    bool
 	wm         string // the watermark: another line's main word
 	lays       [sceneSets]*sceneLayout
@@ -204,20 +207,23 @@ func (a *app) sceneOn(lines []lyrics.Line) bool {
 func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, accent ui.Color) {
 	lines, _ := a.shownLyrics()
 	dur := a.pl.Duration()
-	if a.pl.Playing() {
-		switch a.motion {
-		case motionFull:
-			c.AnimationFrame()
-		case motionLite:
-			c.After(33 * time.Millisecond)
-		default:
-			c.After(66 * time.Millisecond)
-		}
-	}
 	ui.Box(c.Key("scene")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			if r.W < 2 || r.H < 2 {
 				return
+			}
+			// The stage is painted again, not the view built again: as a
+			// video is, at 60 frames a second or as near as the display
+			// shows evenly.
+			if a.pl.Playing() {
+				switch a.motion {
+				case motionFull:
+					p.AnimationFrameRate(60)
+				case motionLite:
+					p.After(33 * time.Millisecond)
+				default:
+					p.After(66 * time.Millisecond)
+				}
 			}
 			t := a.lyricNow(p.Now(), a.pl).Seconds()
 			plan := a.scenePlanFor(tr, lines, dur, t)
@@ -234,8 +240,16 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, 
 				plan: plan, group: group, from: from, lyricA: lyricA, pal: scenePalette(accent),
 				art: shown, sp: &a.scene.sprites, beat: 1,
 			}
-			p.Transform(ui.Translation(r.X, r.Y), 0, 0, func() {
-				p.Clip(ui.Rect{W: r.W, H: r.H}, 0, g.frame)
+			// The clip outside the move: a clip moved is drawn through a
+			// mask, which everything in it would be.
+			p.Clip(r, 0, func() {
+				if r.X == 0 && r.Y == 0 {
+					// Unmoved, the transitions' slats and strips are cut
+					// straight too.
+					g.frame()
+					return
+				}
+				p.Transform(ui.Translation(r.X, r.Y), 0, 0, g.frame)
 			})
 		})
 }
@@ -411,6 +425,7 @@ func (s *sceneSection) finish() {
 			flow += (rnd(sh.seed, 7) - 0.5) * 0.5
 		}
 		sh.flow = flow
+		sh.lean = sign(rnd(float64(sh.sec)*7+3, 43)-0.5) * float64(1-2*(sh.idx%2))
 	}
 	for i, sh := range shots {
 		sh.hd = clamp((sh.next-sh.at)*0.3, 0.4, 1.1)
@@ -628,18 +643,28 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 	}
 	switch tr {
 	case trWipe:
-		bw, sl := W*0.2, 0.45
+		// The new set comes in behind a slanted accent band, from the left
+		// or the right section by section. It is cut straight down the
+		// band's middle, which the band covers: a slanted cut would draw
+		// the set through a mask made again each frame.
+		bw := W * 0.2
+		sl := min(0.45, 0.8*bw/H)
+		d := float64(1 - 2*(to%2))
 		bx := mix(-H*sl/2-1, W+H*sl/2+1.22*bw+1, eio(p))
-		rot := math.Atan(sl)
-		// The new set shows left of a slanted edge at bx-bw, under two
-		// slanted bands, the accent's and a dark one.
-		edge := func(x, w float64, fn func()) {
-			// A band w wide whose right edge crosses the stage's middle at x.
-			g.clipIn(sim{x: x, y: H / 2, r: -rot, s: 1}, ui.Rect{X: f32(-w), Y: f32(-H * 2), W: f32(w), H: f32(H * 4)}, 0, fn)
-		}
+		mid := bx - bw/2
 		g.drawPrev(from)
-		edge(bx-bw, W*3, func() { g.drawSet(to) })
-		g.in(sim{x: bx, y: H / 2, r: -rot, s: 1}, func() {
+		cut := ui.Rect{W: f32(max(mid, 0)), H: f32(H)}
+		if d < 0 {
+			cut.X = f32(W - max(mid, 0))
+		}
+		g.p.Clip(cut, 0, func() { g.drawSet(to) })
+		// From the right, the bands are mirrored: turned half round, which
+		// for bands as tall up as down is the same.
+		x, rot := W/2+(bx-W/2)*d, -math.Atan(sl)
+		if d < 0 {
+			rot = math.Pi + math.Atan(sl)
+		}
+		g.in(sim{x: x, y: H / 2, r: rot, s: 1}, func() {
 			g.rect(-bw, -H*2, bw, H*4, g.pal.b)
 			g.rect(-bw*1.22, -H*2, bw*0.1, H*4, ui.Hex("#111111"))
 		})
@@ -687,14 +712,17 @@ func (g *sceneG) transition(tr, from, to int, p float64) {
 		a := eio(clamp(p/0.5, 0, 1))
 		b := eio(clamp((p-0.4)/0.6, 0, 1))
 		s := mix(1, 0.52, a)
-		card := sim{x: W/2 + mix(0, -W*1.15, b), y: H/2 + mix(0, -H*0.3, b), r: mix(0, -0.07, a) - b*0.18, s: s}
+		// It is pulled off to the left or the right, section by section.
+		d := float64(1 - 2*(to%2))
+		// The card is not turned: its edge then cuts it straight, on the
+		// stage, rather than through a mask.
+		card := sim{x: W/2 + mix(0, -W*1.15, b)*d, y: H/2 + mix(0, -H*0.3, b), s: s}
 		g.in(card, func() {
 			g.rect(-W/2+16, -H/2+20, W, H, black.Alpha(f32(0.35*a)))
 		})
-		g.in(card, func() {
-			g.p.Clip(ui.Rect{X: f32(-W / 2), Y: f32(-H / 2), W: f32(W), H: f32(H)}, 0, func() {
-				g.in(sim{x: -W / 2, y: -H / 2, s: 1}, func() { g.drawPrev(from) })
-			})
+		x0, y0 := card.apply(-W/2, -H/2)
+		g.p.Clip(ui.Rect{X: f32(x0), Y: f32(y0), W: f32(W * s), H: f32(H * s)}, 0, func() {
+			g.in(card.of(simT(-W/2, -H/2)), func() { g.drawPrev(from) })
 		})
 		if a > 0.001 {
 			g.in(card, func() {

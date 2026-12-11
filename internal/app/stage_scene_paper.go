@@ -18,7 +18,7 @@ type sceneSetCache struct {
 	strands   map[float64]*[10]sceneStrand
 	debris    map[float64]*[26]sceneDebris
 	torn      map[sceneTornKey]*ui.Path
-	rays      map[float64]*sceneRays
+	rays      map[float64]*[64]sceneRay
 }
 
 func (g *sceneG) setCache() *sceneSetCache {
@@ -97,7 +97,10 @@ func (g *sceneG) drawNote(si int) {
 			x, y = L.x0+L.bw()*0.25, L.bcy()-L.bh()*0.1
 			a, w, h = 0.08, L.bw()*0.7*e, L.bh()*0.6
 		}
-		f := flow.of(L.frame()).of(sim{x: x, y: y, r: a, s: 1})
+		f := flow.of(L.frame()).of(sim{x: x, y: y, r: a * s.lean, s: 1})
+		// The tape is drawn whole and stretched out by e: a path that
+		// keeps its shape is filled from a mask made once.
+		w /= e
 		edge := min(h*0.12, w/2)
 		var path ui.Path
 		path.MoveTo(f32(-w/2), f32(-h/2))
@@ -108,7 +111,10 @@ func (g *sceneG) drawNote(si int) {
 		for i := 1; i <= 6; i++ {
 			path.LineTo(f32(w/2-float64(i%2)*edge), f32(h/2-h*float64(i)/6))
 		}
-		g.in(f, func() { g.p.FillPath(path.Close(), g.col(tape)) })
+		g.in(f, func() {
+			g.p.Transform(ui.Scaling(f32(e), 1), 0, 0, func() { g.p.FillPath(path.Close(), g.col(tape)) })
+		})
+		w, edge = w*e, edge*e
 		return []scenePan{pan(f, -w/2+edge, -h/2, w-2*edge, h, 0)}
 	}, func(s *sceneShot, L *sceneLayout, inverse bool, par [2]float64) {
 		c, accent := txt, g.pal.b
@@ -221,7 +227,7 @@ func (g *sceneG) drawStrands(si int) {
 			if L.column {
 				h = L.bw() * 0.6
 			}
-			f = f.of(sim{x: L.bcx(), y: L.bcy(), r: -0.55 + rnd(s.seed, 28)*0.2, s: 1})
+			f = f.of(sim{x: L.bcx(), y: L.bcy(), r: s.lean * (-0.55 + rnd(s.seed, 28)*0.2), s: 1})
 			p = pan(f, -W*0.9*e, h*0.25+math.Sin(t*0.6+ph)*h*0.25*dr, W*1.8*e, h, 0)
 		default:
 			p = pan(f, L.bcx()+math.Sin(t*0.5+ph)*L.f*0.25*dr, L.bcy(), W*e, H*e, 0)
@@ -374,7 +380,7 @@ func (g *sceneG) drawClip(si int) {
 			x = L.x0 + w*0.3 + math.Sin(t*0.5+ph)*L.f*0.15*dr
 			y, a = L.bcy(), -0.1
 		}
-		f := flow.of(L.frame()).of(sim{x: x, y: y, r: a, s: mix(1.2, 1, eoc(q*1.6))})
+		f := flow.of(L.frame()).of(sim{x: x, y: y, r: a * s.lean, s: mix(1.2, 1, eoc(q*1.6))})
 		p := g.torn(w, h, s.seed+71+float64(kind))
 		g.in(simT(5, 7).of(f), func() { g.p.FillPath(p, g.col(black.Alpha(0.25))) })
 		g.in(f, func() { g.p.FillPath(p, g.col(ink)) })

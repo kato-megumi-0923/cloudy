@@ -16,6 +16,40 @@ type sceneSprites struct {
 	glow, vignette, grain *ui.Bitmap
 	view                  *ui.Bitmap
 	viewOf                [2]ui.Color
+	// dots is 波普's halftone field at rest and at the height of a beat,
+	// for a stage dotsOf big.
+	dots   [2]*ui.Bitmap
+	dotsOf [2]int
+}
+
+// dotsBitmaps returns the halftone field of a w by h stage, its dots step
+// apart, as they are at rest and at the height of a beat: drawn once
+// rather than as thousands of circles a frame.
+func (sp *sceneSprites) dotsBitmaps(w, h, step float64) [2]*ui.Bitmap {
+	iw, ih := int(math.Ceil(w)), int(math.Ceil(h))
+	if sp.dots[0] != nil && sp.dotsOf == [2]int{iw, ih} {
+		return sp.dots
+	}
+	for k, pulse := range [2]float64{1, 1.5} {
+		img := image.NewNRGBA(image.Rect(0, 0, iw, ih))
+		for row := 0; float64(row)*step < h+step; row++ {
+			y := float64(row) * step
+			r := step * 0.16 * pulse * (0.5 + y/h*0.7)
+			for x := float64(row%2) * step / 2; x < w+step; x += step {
+				for py := max(0, int(y-r-1)); py <= min(ih-1, int(y+r+1)); py++ {
+					for px := max(0, int(x-r-1)); px <= min(iw-1, int(x+r+1)); px++ {
+						c := clamp(r-math.Hypot(float64(px)+0.5-x, float64(py)+0.5-y)+0.5, 0, 1)
+						if a := uint8(255 * c); a > img.Pix[img.PixOffset(px, py)+3] {
+							img.SetNRGBA(px, py, color.NRGBA{255, 255, 255, a})
+						}
+					}
+				}
+			}
+		}
+		sp.dots[k] = ui.NewBitmap(img)
+	}
+	sp.dotsOf = [2]int{iw, ih}
+	return sp.dots
 }
 
 func (sp *sceneSprites) glowBitmap() *ui.Bitmap {
@@ -257,6 +291,41 @@ func (g *sceneG) drawWindow(si int) {
 	g.vignette(0.5, black)
 }
 
+// rainPatch is the patch wiped clear on 雨窗's glass in shot s: its edge
+// crosses the words.
+func (g *sceneG) rainPatch(s *sceneShot, L *sceneLayout, xf shotXf) (scenePan, bool) {
+	if L == nil {
+		return scenePan{}, false
+	}
+	e := g.stag(s, 0.02, 0.4)
+	if e <= 0 {
+		return scenePan{}, false
+	}
+	W, H, t := g.W, g.H, g.t
+	ph := rnd(s.seed, 51) * 6
+	dr := 1.0
+	if g.still {
+		dr = 0
+	}
+	f := g.fl(s, 1, xf).of(L.frame())
+	switch s.idx % 3 {
+	case 0:
+		hh := L.bh() * 0.9
+		y := mix(L.y0, L.y1, 0.55) + math.Sin(t*0.6+ph)*L.bh()*0.1*dr
+		w := (L.bw() + W*0.5) * e
+		return pan(f.of(sim{x: L.bcx(), y: y, r: -0.06 * s.lean, s: 1}), -w/2, -hh/2, w, hh, hh/2), true
+	case 1:
+		r := max(L.bw(), L.bh()) * 0.62 * e
+		x := L.bcx() + r*0.7 + math.Sin(t*0.5+ph)*L.f*0.2*dr
+		return pan(f, x-r, L.bcy()+r*0.15-r, 2*r, 2*r, r), true
+	default:
+		ww := max(L.f*1.6, L.bw()*0.35)
+		hh := H * 1.4 * e
+		x := mix(L.x0, L.x1, 0.6) + math.Sin(t*0.5+ph)*L.f*0.2*dr
+		return pan(f, x-ww/2, L.bcy()-hh/2, ww, hh, ww/2), true
+	}
+}
+
 // drawRain is 雨窗: the cover behind misted glass, drops on it, and a
 // patch wiped clear through the words.
 func (g *sceneG) drawRain(si int) {
@@ -272,12 +341,30 @@ func (g *sceneG) drawRain(si int) {
 		g.image(b, src, -W*0.05+ox, -H*0.05, W*1.1, H*1.1, false, white)
 		g.rect(-W*0.15, -H*0.15, W*1.3, H*1.3, ui.RGB(8, 12, 24).Alpha(f32(min(0.85, d+dark))))
 	}
+	// The cover clear, and the mist over all of it but the patch: a
+	// patch the cover drawn again and cut to it would be cut through a
+	// mask made again each frame it moves.
+	mist := ui.RGBA(214, 222, 234, 0.66)
 	g.fillBg(black)
-	cover(0.15)
-	g.fillBg(ui.RGBA(214, 222, 234, 0.66))
+	cover(0.25)
 	g.grain(0.05)
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, par [2]float64) []scenePan {
-		// The drops on the glass, a batch each shot, some running down.
+		p, ok := g.rainPatch(s, L, xf)
+		if ok {
+			// A border as wide as the stage, inside a box as much bigger
+			// all round: its inner edge is the patch's.
+			k := float32(g.W + g.H)
+			r := ui.Rect{X: p.r.X - k, Y: p.r.Y - k, W: p.r.W + 2*k, H: p.r.H + 2*k}
+			g.in(p.f, func() { g.p.Stroke(r, g.col(mist), f32(p.radius)+k, k) })
+		} else {
+			g.fillBg(mist)
+		}
+		// The drops on the glass, a batch each shot, some running down;
+		// none on the patch.
+		var in sim
+		if ok {
+			in = g.at().of(p.f).inv()
+		}
 		g.in(g.fl(s, 1, xf), func() {
 			for i := range 34 {
 				r := func(o float64) float64 { return rnd(s.seed*5+float64(i), o) }
@@ -293,42 +380,19 @@ func (g *sceneG) drawRain(si int) {
 				if r(4) < 0.25 && !g.still {
 					y += max(0, t-s.t0-0.6) * mix(8, 30, r(5))
 				}
+				if ok {
+					px, py := in.apply(g.at().apply(x, y))
+					if px > float64(p.r.X) && px < float64(p.r.X+p.r.W) && py > float64(p.r.Y) && py < float64(p.r.Y+p.r.H) {
+						continue
+					}
+				}
 				g.circle(x, y, rr, white.Alpha(0.55))
 				g.circle(x+rr*0.25, y+rr*0.35, rr*0.55, ui.Hex("#2a3448").Alpha(0.35))
 			}
 		})
-		if L == nil {
+		if !ok {
 			return nil
 		}
-		// The patch wiped clear: its edge crosses the words.
-		e := g.stag(s, 0.02, 0.4)
-		if e <= 0 {
-			return nil
-		}
-		ph := rnd(s.seed, 51) * 6
-		dr := 1.0
-		if g.still {
-			dr = 0
-		}
-		f := g.fl(s, 1, xf).of(L.frame())
-		var p scenePan
-		switch s.idx % 3 {
-		case 0:
-			hh := L.bh() * 0.9
-			y := mix(L.y0, L.y1, 0.55) + math.Sin(t*0.6+ph)*L.bh()*0.1*dr
-			w := (L.bw() + W*0.5) * e
-			p = pan(f.of(sim{x: L.bcx(), y: y, r: -0.06, s: 1}), -w/2, -hh/2, w, hh, hh/2)
-		case 1:
-			r := max(L.bw(), L.bh()) * 0.62 * e
-			x := L.bcx() + r*0.7 + math.Sin(t*0.5+ph)*L.f*0.2*dr
-			p = pan(f, x-r, L.bcy()+r*0.15-r, 2*r, 2*r, r)
-		default:
-			ww := max(L.f*1.6, L.bw()*0.35)
-			hh := H * 1.4 * e
-			x := mix(L.x0, L.x1, 0.6) + math.Sin(t*0.5+ph)*L.f*0.2*dr
-			p = pan(f, x-ww/2, L.bcy()-hh/2, ww, hh, ww/2)
-		}
-		g.clipIn(p.f, p.r, p.radius, func() { cover(0.25) })
 		g.in(p.f, func() { g.p.Stroke(p.r, g.col(white.Alpha(0.6)), f32(p.radius), 2) })
 		return []scenePan{p}
 	}, func(s *sceneShot, L *sceneLayout, isInv bool, par [2]float64) {
