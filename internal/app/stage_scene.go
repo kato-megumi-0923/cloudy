@@ -228,7 +228,7 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, 
 			}
 			t := a.lyricNow(p.Now(), a.pl).Seconds()
 			plan := a.scenePlanFor(tr, lines, dur, t)
-			plan.size(float64(r.W), float64(r.H), a.lyricFamily(), 1)
+			plan.size(float64(r.W), float64(r.H), a.lyricFamily(), a.stageAmp())
 			group, from := a.sceneGroup(tr, lines, art, plan, t)
 			lyricA := 1 - (1-quietFaded)*float64(a.scene.dim)
 			if a.scene.dim > 0.98 {
