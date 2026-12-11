@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"netease-music-mygo/internal/lyrics"
 )
 
@@ -77,34 +79,45 @@ func TestSceneCuts(t *testing.T) {
 }
 
 // The stage is a function of where the song is: the same position draws
-// the same frame, whatever was drawn before it.
+// the same frame, whatever was drawn before it, in each group, its
+// transitions too, in full motion and still.
 func TestSceneSameFrame(t *testing.T) {
-	a, tt, _ := playingApp()
-	a.nowPlaying, a.npPane = true, paneStage
-	a.settings.StageStyle = "scene"
-	tt.Frame()
-	tt.Advance(time.Second)
-	frame := func(at time.Duration) []byte {
-		a.pl.Seek(at)
+	a, _, _ := playingApp()
+	lines, _ := a.pl.Lyrics()
+	plan := planScene(lines, 200*time.Second)
+	var sp sceneSprites
+	at, group, still := 0.0, 0, false
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
+			plan.size(float64(r.W), float64(r.H), "")
+			g := &sceneG{p: p, W: float64(r.W), H: float64(r.H), a: 1, t: at, still: still,
+				plan: plan, group: group, pal: scenePalette(ui.RGB(90, 140, 220)), art: &artwork{}, sp: &sp, beat: 1}
+			g.frame()
+		})
+	}, 480, 320)
+	frame := func(t float64) []byte {
+		at = t
 		tt.Frame()
-		tt.Frame()
-		return tt.Image().Pix
+		return bytes.Clone(tt.Image().Pix)
 	}
-	first := bytes.Clone(frame(12 * time.Second))
-	frame(71 * time.Second)
-	frame(3 * time.Second)
-	if !bytes.Equal(first, frame(12*time.Second)) {
-		t.Error("12 s into the song drew another frame the second time")
-	}
-	if a.scene.plan == nil || len(a.scene.plan.secs) == 0 {
-		t.Fatal("no plan of the song")
-	}
-	// Each group draws, the transitions too, in all three motions.
-	for g := range sceneGroupNames {
-		a.settings.SceneSong = map[int64]int{7: g}
-		for _, s := range a.scene.plan.secs {
-			frame(time.Duration((s.start + 0.3) * float64(time.Second)))
-			frame(time.Duration((s.start + 3) * float64(time.Second)))
+	for _, still = range []bool{false, true} {
+		for group = range sceneGroupNames {
+			var times []float64
+			for _, s := range plan.secs {
+				times = append(times, s.start+0.3, s.start+3)
+			}
+			first := make([][]byte, len(times))
+			for i, x := range times {
+				first[i] = frame(x)
+			}
+			if bytes.Equal(first[0], first[1]) {
+				t.Errorf("group %d, still %v: the stage stood still across a section", group, still)
+			}
+			for i := len(times) - 1; i >= 0; i-- {
+				if !bytes.Equal(first[i], frame(times[i])) {
+					t.Errorf("group %d, still %v: %.1f s drew another frame the second time", group, still, times[i])
+				}
+			}
 		}
 	}
 }
