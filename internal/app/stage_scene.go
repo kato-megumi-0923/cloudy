@@ -434,12 +434,29 @@ func sceneWords(l *lyrics.Line) []sceneWord {
 			continue
 		}
 		end := lyrics.SungEnd(ws, i)
+		// Marks ("'", ",") go with the word they follow.
+		if n := len(out); n > 0 && !out[n-1].space && !hasLetter(text) {
+			out[n-1].text += text
+			out[n-1].end = max(out[n-1].end, end.Seconds())
+			out[n-1].space = len(text) < len(w.Text)
+			out[n-1].part = false
+			continue
+		}
 		out = append(out, sceneWord{
 			text: text, start: w.Start.Seconds(), end: max(end, w.Start+100*time.Millisecond).Seconds(),
 			space: len(text) < len(w.Text), part: sceneParticles[text],
 		})
 	}
 	return out
+}
+
+func hasLetter(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func trimRight(s string) string {

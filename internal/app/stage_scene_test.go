@@ -61,6 +61,7 @@ func TestSceneCuts(t *testing.T) {
 		{"晚风把路灯一盏一盏点亮", 2},
 		{"我在人群里慢慢走向你却不敢开口说出那一句话", 3},
 		{"Every little light is calling out your name", 2},
+		{"Makin' it right, oh", 2},
 	}
 	for _, c := range cases {
 		l := lyrics.Line{At: 0, End: 5 * time.Second, Text: c.text}
@@ -69,6 +70,11 @@ func TestSceneCuts(t *testing.T) {
 		cuts := shotCuts(ws)
 		if len(cuts) != c.shots {
 			t.Errorf("%q: %d shots, want %d", c.text, len(cuts), c.shots)
+		}
+		for _, w := range ws {
+			if !hasLetter(w.text) {
+				t.Errorf("%q: %q is a word of its own", c.text, w.text)
+			}
 		}
 		for _, at := range cuts[:len(cuts)-1] {
 			if ws[at].part {
