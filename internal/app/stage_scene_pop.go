@@ -138,10 +138,11 @@ func (g *sceneG) drawPop(si int) {
 	W, H, t, dr := g.W, g.H, g.t, g.drift()
 	ink, bg := ui.Hex("#111111"), g.pal.bg
 	g.fillBg(bg)
-	dots, pulse := g.sp.dotsBitmaps(W, H, max(14, min(W, H)*0.03)), g.pulse()
-	g.image(dots[0], ui.Rect{}, 0, 0, W, H, false, ink.Alpha(f32(0.12*(1-pulse))))
+	dots, pulse := g.sp.dotsBitmaps(W, H), g.pulse()
+	dw, dh := dots[0].Size()
+	g.image(dots[0], ui.Rect{}, 0, 0, float64(dw), float64(dh), false, ink.Alpha(f32(0.12*(1-pulse))))
 	if pulse > 0.01 {
-		g.image(dots[1], ui.Rect{}, 0, 0, W, H, false, ink.Alpha(f32(0.12*pulse)))
+		g.image(dots[1], ui.Rect{}, 0, 0, float64(dw), float64(dh), false, ink.Alpha(f32(0.12*pulse)))
 	}
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, _ [2]float64) []scenePan {
 		x, y, base := W/2, H/2, min(W, H)*0.2

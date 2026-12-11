@@ -31,10 +31,10 @@ type sceneG struct {
 	cur    sim
 	box    [4]float64
 	boxing bool
-	// cut counts the clips clipIn has drawn in: the GPU cuts only the
-	// innermost turned clip itself, a turned one in another is a mask
-	// rasterized each frame.
-	cut int
+	// panned tells that the shot drawn has panels: its words are drawn
+	// again cut to them, and the GPU cuts only the innermost turned clip
+	// itself (a turned one in another is a mask rasterized each frame).
+	panned bool
 }
 
 // A sim is a move, turn and uniform scale: a point goes to (x, y) plus
@@ -100,9 +100,7 @@ func (g *sceneG) clipIn(f sim, r ui.Rect, radius float64, fn func()) {
 	if f.s <= 0 {
 		return
 	}
-	g.cut++
 	g.in(f, func() { g.p.Clip(r, f32(radius), func() { g.in(f.inv(), fn) }) })
-	g.cut--
 }
 
 // withAlpha draws fn k as opaque.
@@ -118,10 +116,12 @@ func (g *sceneG) withAlpha(k float64, fn func()) {
 func (g *sceneG) col(c ui.Color) ui.Color { return c.Alpha(f32(g.a)) }
 
 func (g *sceneG) rect(x, y, w, h float64, c ui.Color) {
+	g.grow(x, y, w, h)
 	g.p.Fill(ui.Rect{X: f32(x), Y: f32(y), W: f32(w), H: f32(h)}, g.col(c), 0)
 }
 
 func (g *sceneG) rrect(x, y, w, h, r float64, c ui.Color) {
+	g.grow(x, y, w, h)
 	g.p.Fill(ui.Rect{X: f32(x), Y: f32(y), W: f32(w), H: f32(h)}, g.col(c), f32(r))
 }
 
@@ -237,8 +237,9 @@ func (g *sceneG) wordXY(t *sceneText, size, x, y, rot, kx, ky float64, c ui.Colo
 	s := size / sceneRef
 	tf := ui.Scaling(f32(s*kx), f32(s*ky)).Then(ui.Rotation(f32(rot * 180 / math.Pi))).Then(ui.Translation(f32(x), f32(y)))
 	if g.boxing {
-		// Its letters reach about 0.8 of the size up and down.
-		hw, hh := t.w/2*s*math.Abs(kx), sceneRef*0.8*s*math.Abs(ky)
+		// Its letters reach about 0.8 of the size up and down, and may
+		// reach past their advance at the sides.
+		hw, hh := (t.w/2+sceneRef*0.15)*s*math.Abs(kx), sceneRef*0.8*s*math.Abs(ky)
 		c, sn := math.Cos(rot), math.Sin(rot)
 		for _, d := range [4][2]float64{{-hw, -hh}, {hw, -hh}, {-hw, hh}, {hw, hh}} {
 			px, py := g.at().apply(x+c*d[0]-sn*d[1], y+sn*d[0]+c*d[1])
@@ -672,6 +673,7 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					sc := bin * (1 - bout*0.25)
 					box(func() {
 						g.withAlpha(1-bout, func() {
+							g.grow(-bw*sc/2, -bh*sc/2, bw*sc, bh*sc)
 							g.p.Stroke(ui.Rect{X: f32(-bw * sc / 2), Y: f32(-bh * sc / 2), W: f32(bw * sc), H: f32(bh * sc)}, g.col(acc), 0, 1.5)
 						})
 					})
@@ -720,10 +722,11 @@ func (g *sceneG) drawLine(s *sceneShot, L *sceneLayout, k int, col, heroCol, acc
 					put(it.t, hp, 0, 0, 0, cc, 1)
 					continue
 				}
-				if g.cut > 0 {
-					// In a panel's cut the halves would cut again (cut):
-					// the word only fades in there.
-					put(it.t, hp, 0, 0, 0, cc, clamp(e*3, 0, 1))
+				if g.panned {
+					// Over a panel the halves would be cut again (panned):
+					// in a shot with panels the word rises in, the same in
+					// and out of them.
+					put(it.t, hp, 0, (1-e)*it.size*0.3, 0, cc, clamp(e*3, 0, 1))
 					continue
 				}
 				off := (1 - e) * it.size * 0.6
@@ -1023,6 +1026,17 @@ func (g *sceneG) shotFrame(s *sceneShot, xf shotXf) sim {
 	return simT(x+xf.x, y+xf.y).of(sim{s: xf.sc}).of(simT(-x, -y)).of(g.camera(s))
 }
 
+// grow, while boxing, grows the box to hold the rectangle drawn here.
+func (g *sceneG) grow(x, y, w, h float64) {
+	if !g.boxing {
+		return
+	}
+	for _, d := range [4][2]float64{{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}} {
+		px, py := g.at().apply(d[0], d[1])
+		g.box = [4]float64{min(g.box[0], px), min(g.box[1], py), max(g.box[2], px), max(g.box[3], py)}
+	}
+}
+
 // panBox is the box on the stage of r in the frame f.
 func (g *sceneG) panBox(f sim, r ui.Rect) [4]float64 {
 	b := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
@@ -1059,10 +1073,12 @@ func (g *sceneG) drawShots(si int, comp sceneComp, words sceneLine, ink ui.Color
 					L = g.layout(s, k)
 				}
 				pans = comp(s, L, xf, par)
+				g.panned = len(pans) > 0
 				if L != nil {
 					g.withAlpha(g.lyricA, func() { box = g.boxed(func() { words(s, L, false, par) }) })
 				}
 			})
+			defer func() { g.panned = false }()
 			if L == nil {
 				return
 			}

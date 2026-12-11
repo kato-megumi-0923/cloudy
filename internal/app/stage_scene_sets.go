@@ -22,14 +22,18 @@ type sceneSprites struct {
 	dotsOf [2]int
 }
 
-// dotsBitmaps returns the halftone field of a w by h stage, its dots step
-// apart, as they are at rest and at the height of a beat: drawn once
-// rather than as thousands of circles a frame.
-func (sp *sceneSprites) dotsBitmaps(w, h, step float64) [2]*ui.Bitmap {
-	iw, ih := int(math.Ceil(w)), int(math.Ceil(h))
+// dotsBitmaps returns the halftone field of a w by h stage, at least as
+// big, as it is at rest and at the height of a beat: drawn once rather
+// than as thousands of circles a frame.
+func (sp *sceneSprites) dotsBitmaps(w, h float64) [2]*ui.Bitmap {
+	// In steps of 128, drawn at their own size: a window being resized
+	// does not make them again each frame.
+	iw, ih := (int(math.Ceil(w))+127)/128*128, (int(math.Ceil(h))+127)/128*128
 	if sp.dots[0] != nil && sp.dotsOf == [2]int{iw, ih} {
 		return sp.dots
 	}
+	w, h = float64(iw), float64(ih)
+	step := max(14, min(w, h)*0.03)
 	for k, pulse := range [2]float64{1, 1.5} {
 		img := image.NewNRGBA(image.Rect(0, 0, iw, ih))
 		for row := 0; float64(row)*step < h+step; row++ {
@@ -341,30 +345,12 @@ func (g *sceneG) drawRain(si int) {
 		g.image(b, src, -W*0.05+ox, -H*0.05, W*1.1, H*1.1, false, white)
 		g.rect(-W*0.15, -H*0.15, W*1.3, H*1.3, ui.RGB(8, 12, 24).Alpha(f32(min(0.85, d+dark))))
 	}
-	// The cover clear, and the mist over all of it but the patch: a
-	// patch the cover drawn again and cut to it would be cut through a
-	// mask made again each frame it moves.
-	mist := ui.RGBA(214, 222, 234, 0.66)
 	g.fillBg(black)
-	cover(0.25)
+	cover(0.15)
+	g.fillBg(ui.RGBA(214, 222, 234, 0.66))
 	g.grain(0.05)
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, par [2]float64) []scenePan {
-		p, ok := g.rainPatch(s, L, xf)
-		if ok {
-			// A border as wide as the stage, inside a box as much bigger
-			// all round: its inner edge is the patch's.
-			k := float32(g.W + g.H)
-			r := ui.Rect{X: p.r.X - k, Y: p.r.Y - k, W: p.r.W + 2*k, H: p.r.H + 2*k}
-			g.in(p.f, func() { g.p.Stroke(r, g.col(mist), f32(p.radius)+k, k) })
-		} else {
-			g.fillBg(mist)
-		}
-		// The drops on the glass, a batch each shot, some running down;
-		// none on the patch.
-		var in sim
-		if ok {
-			in = g.at().of(p.f).inv()
-		}
+		// The drops on the glass, a batch each shot, some running down.
 		g.in(g.fl(s, 1, xf), func() {
 			for i := range 34 {
 				r := func(o float64) float64 { return rnd(s.seed*5+float64(i), o) }
@@ -380,19 +366,16 @@ func (g *sceneG) drawRain(si int) {
 				if r(4) < 0.25 && !g.still {
 					y += max(0, t-s.t0-0.6) * mix(8, 30, r(5))
 				}
-				if ok {
-					px, py := in.apply(g.at().apply(x, y))
-					if px > float64(p.r.X) && px < float64(p.r.X+p.r.W) && py > float64(p.r.Y) && py < float64(p.r.Y+p.r.H) {
-						continue
-					}
-				}
 				g.circle(x, y, rr, white.Alpha(0.55))
 				g.circle(x+rr*0.25, y+rr*0.35, rr*0.55, ui.Hex("#2a3448").Alpha(0.35))
 			}
 		})
+		p, ok := g.rainPatch(s, L, xf)
 		if !ok {
 			return nil
 		}
+		// The patch wiped clear: its edge crosses the words.
+		g.clipIn(p.f, p.r, p.radius, func() { cover(0.25) })
 		g.in(p.f, func() { g.p.Stroke(p.r, g.col(white.Alpha(0.6)), f32(p.radius), 2) })
 		return []scenePan{p}
 	}, func(s *sceneShot, L *sceneLayout, isInv bool, par [2]float64) {
