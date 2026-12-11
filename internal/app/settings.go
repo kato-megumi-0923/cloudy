@@ -287,6 +287,8 @@ type settings struct {
 	// StageStyle is how the stage sets its lyrics (stageStyles): empty for
 	// Folia's classic, or the id of another of its visualizers.
 	StageStyle string `json:"stageStyle,omitempty"`
+	// StageIntensity sets how far stage animations move, empty for standard.
+	StageIntensity string `json:"stageIntensity,omitempty"`
 	// StageSparks throws sparks off each word on the stage as it is sung,
 	// whatever its style.
 	StageSparks bool `json:"stageSparks,omitempty"`

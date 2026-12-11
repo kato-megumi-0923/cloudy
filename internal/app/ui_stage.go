@@ -264,7 +264,7 @@ func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, 
 		a.partitaLine(c, l, pos, f, h, room, fade, accent)
 		return
 	case "tilt":
-		tiltLine(c, l, pos, w, fade, accent, a.settings.StageSparks)
+		a.tiltLine(c, l, pos, w, fade, accent)
 		return
 	case "cadenza":
 		a.cadenzaLine(c, l, pos, room, fade, accent)
@@ -294,18 +294,20 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 	since := float32((pos - start).Seconds())
 	after := float32((pos - end).Seconds())
 	singing := float32(max(0.08, (end - word.Start).Seconds()))
+	amp := float32(a.stageAmp())
 
 	// Waiting: small, off to the side, turned and unseen.
-	x := s.x + float32(math.Sin(float64(s.y)))*100
-	y := s.y + float32(math.Cos(float64(s.x)))*50
-	scale, rotate, opacity, blur := float32(0.5), s.rotate+20, float32(0), float32(10)
+	// Keep the sideways travel in the room left for a word coming in.
+	x := s.x + clampF(float32(math.Sin(float64(s.y)))*100*amp, -100, 100)
+	y := s.y + float32(math.Cos(float64(s.x)))*50*amp
+	scale, rotate, opacity, blur := float32(0.5), s.rotate+20*amp, float32(0), float32(10)
 	color := white.Alpha(0.5)
 	glow := float32(0)
 	if since > 0 {
 		// Sung: springing to its place, larger, sharp, filling with light.
 		e := springStep(since)
 		x, y = lerp(x, s.x, e), lerp(y, s.y, e)
-		scale, rotate = lerp(0.5, s.scale*1.4, e), lerp(s.rotate+20, s.rotate, e)
+		scale, rotate = lerp(0.5, s.scale*1.4, e), lerp(rotate, s.rotate, e)
 		opacity = clamp01(since / 0.1)
 		blur = 10 * (1 - clamp01(since/0.2))
 		color = white.Alpha(lerp(0.5, 1, clamp01(since/singing)))
@@ -316,7 +318,7 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 		q := easeOutCubic(after / 0.5)
 		scale = lerp(s.scale*1.4, s.scale, q)
 		opacity = lerp(1, 0.82, q)
-		rotate = s.rotate + s.drift*clamp01(after/5)
+		rotate = s.rotate + s.drift*clamp01(after/5)*amp
 		color = white.Alpha(lerp(1, 0.5, easeOutCubic(after/0.8)))
 		glow = 1 - clamp01(after/0.9)
 	}
