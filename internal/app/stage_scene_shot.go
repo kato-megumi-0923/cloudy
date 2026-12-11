@@ -183,6 +183,10 @@ const (
 
 var sceneTiers = [...]float64{sceneRef, sceneRef * 2, sceneRef * 4}
 
+// sceneMaxPx is the biggest a tier is shaped in device pixels: DirectWrite
+// gives no glyph image from about 600 pixels up, and the word would vanish.
+const sceneMaxPx = 512
+
 // A sceneText is some text measured at sceneRef: w wide, its baseline
 // base under its top; lays holds its shaping at each tier, made when
 // first drawn that big.
@@ -247,12 +251,13 @@ func (p *scenePlan) shape(s string) *sceneText {
 		w: float64(w), base: float64((h-m.Ascent-m.Descent)/2 + m.Ascent)}
 }
 
-// at is t's shaping for drawing it size big, and that shaping's size.
-func (t *sceneText) at(size float64) (*ui.TextLayout, float64) {
+// at is t's shaping for drawing it size big at scale device pixels a DIP,
+// and that shaping's size.
+func (t *sceneText) at(size, scale float64) (*ui.TextLayout, float64) {
 	i := 0
 	// A little past a tier still looks sharp, and keeps an ordinary
 	// line off the bigger shapings.
-	for i < len(sceneTiers)-1 && size > sceneTiers[i]*1.12 {
+	for i < len(sceneTiers)-1 && size > sceneTiers[i]*1.12 && sceneTiers[i+1]*scale <= sceneMaxPx {
 		i++
 	}
 	if t.lays[i] == nil {
@@ -280,7 +285,7 @@ func (g *sceneG) wordXY(t *sceneText, size, x, y, rot, kx, ky float64, c ui.Colo
 			g.box = [4]float64{min(g.box[0], px), min(g.box[1], py), max(g.box[2], px), max(g.box[3], py)}
 		}
 	}
-	lay, tier := t.at(size * max(math.Abs(kx), math.Abs(ky)) * g.at().s)
+	lay, tier := t.at(size*max(math.Abs(kx), math.Abs(ky))*g.at().s, float64(g.p.Scale()))
 	m := tier / sceneRef
 	tf = ui.Scaling(f32(1/m), f32(1/m)).Then(tf)
 	g.p.Transform(tf, 0, 0, func() { g.p.TextLayout(lay, f32(-t.w/2*m), f32((35-t.base)*m), g.col(c)) })
