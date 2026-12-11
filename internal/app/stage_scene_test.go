@@ -146,6 +146,8 @@ func TestSceneSameFrame(t *testing.T) {
 // The style menu sets the song's group and its artist's, and takes them
 // back.
 func TestSceneMenu(t *testing.T) {
+	defer func(o [4]bool) { sceneOpen = o }(sceneOpen)
+	sceneOpen = [4]bool{true, true, true, true}
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
 	a.settings.StageStyle = "scene"
@@ -178,6 +180,31 @@ func TestSceneMenu(t *testing.T) {
 	}
 	if _, ok := a.settings.SceneSong[7]; ok {
 		t.Errorf("chose 自动: the song keeps %v", a.settings.SceneSong)
+	}
+}
+
+// A group not open yet is neither chosen, nor kept as a song's own, nor
+// offered; with one group open the menu names none.
+func TestSceneOpenGroups(t *testing.T) {
+	defer func(o [4]bool) { sceneOpen = o }(sceneOpen)
+	sceneOpen = [4]bool{1: true}
+	for g := range sceneOpen {
+		if got := sceneOffered(g); got != 1 {
+			t.Errorf("group %d is offered as %d", g, got)
+		}
+	}
+	a, _, _ := playingApp()
+	a.settings.SceneSong = map[int64]int{7: 0}
+	if g, ok := a.sceneOwnGroup(a.pl.Current()); ok {
+		t.Errorf("安静 saved for the song while closed: its own group is %d", g)
+	}
+	if m := a.sceneMenu(); m != nil {
+		t.Errorf("one group open, the menu offers %v", m)
+	}
+	sceneOpen[3] = true
+	m := a.sceneMenu()
+	if len(m) == 0 || len(m[0].sub[0]) != 3 {
+		t.Fatalf("two groups open, the menu offers %v", m)
 	}
 }
 

@@ -73,7 +73,7 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 		if art != nil {
 			f.Cover, f.HasCover = art.scene, true
 		}
-		pk.chosen = int(scene.Choose(f).Group)
+		pk.chosen = sceneOffered(int(scene.Choose(f).Group))
 		if pk.key.track != tr.ID {
 			pk.shown, pk.last, pk.sec = pk.chosen, pk.chosen, -1
 		}
@@ -102,11 +102,11 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 // sceneOwnGroup is the group the listener chose for song tr, or for its
 // first artist.
 func (a *app) sceneOwnGroup(tr *netease.Track) (int, bool) {
-	if g, ok := a.settings.SceneSong[tr.ID]; ok && g >= 0 && g < len(sceneGroups) {
+	if g, ok := a.settings.SceneSong[tr.ID]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
 		return g, true
 	}
 	if len(tr.Artists) > 0 {
-		if g, ok := a.settings.SceneArtist[tr.Artists[0].ID]; ok && g >= 0 && g < len(sceneGroups) {
+		if g, ok := a.settings.SceneArtist[tr.Artists[0].ID]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
 			return g, true
 		}
 	}
@@ -117,7 +117,13 @@ func (a *app) sceneOwnGroup(tr *netease.Track) (int, bool) {
 // in, and its artist's songs.
 func (a *app) sceneMenu() []menuAction {
 	tr := a.pl.Current()
-	if tr == nil {
+	open := 0
+	for _, ok := range sceneOpen {
+		if ok {
+			open++
+		}
+	}
+	if tr == nil || open < 2 {
 		return nil
 	}
 	s := &a.settings
@@ -139,6 +145,9 @@ func (a *app) sceneMenu() []menuAction {
 	song := []menuAction{{label: "自动（" + auto + "）", checked: !ok, do: set(&s.SceneSong, tr.ID, -1)}}
 	note := "自动"
 	for g, name := range sceneGroupNames {
+		if !sceneOpen[g] {
+			continue
+		}
 		song = append(song, menuAction{label: name, checked: ok && own == g, do: set(&s.SceneSong, tr.ID, g)})
 		if ok && own == g {
 			note = name
@@ -151,6 +160,9 @@ func (a *app) sceneMenu() []menuAction {
 		artist := []menuAction{{label: "不指定", checked: !ok, do: set(&s.SceneArtist, id, -1)}}
 		note := "不指定"
 		for g, name := range sceneGroupNames {
+			if !sceneOpen[g] {
+				continue
+			}
 			artist = append(artist, menuAction{label: name, checked: ok && own == g, do: set(&s.SceneArtist, id, g)})
 			if ok && own == g {
 				note = name

@@ -54,6 +54,23 @@ var black = ui.RGB(0, 0, 0)
 // sceneGroupNames names the groups, as the menu shows them.
 var sceneGroupNames = [4]string{"安静", "复古纸感", "几何科技", "流行高能"}
 
+// sceneOpen is which groups songs are set in and the menu offers; the
+// rest are still being worked on.
+var sceneOpen = [4]bool{1: true}
+
+// sceneOffered is group g if it is open, else the first that is.
+func sceneOffered(g int) int {
+	if sceneOpen[g] {
+		return g
+	}
+	for i, ok := range sceneOpen {
+		if ok {
+			return i
+		}
+	}
+	return g
+}
+
 // The ways one section's set gives way to the next one's, and how long
 // each takes.
 const (
