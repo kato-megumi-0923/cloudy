@@ -932,13 +932,18 @@ type sceneComp func(s *sceneShot, L *sceneLayout, xf shotXf, par [2]float64) []s
 // A sceneLine draws a shot's words, inv in the colors of its panels.
 type sceneLine func(s *sceneShot, L *sceneLayout, inv bool, par [2]float64)
 
+// shotFrame puts a shot's camera and its move on the stage together.
+func (g *sceneG) shotFrame(s *sceneShot, xf shotXf) sim {
+	x, y := g.W/2, g.H/2
+	return simT(x+xf.x, y+xf.y).of(sim{s: xf.sc}).of(simT(-x, -y)).of(g.camera(s))
+}
+
 // drawShots draws the shots of section si in view: each one's
 // composition, its words, and the words over its panels again in their
 // colors.
 func (g *sceneG) drawShots(si int, comp sceneComp, words sceneLine, ink ui.Color) {
 	cur, _, prev := g.shotState(si)
 	k := g.setOf(si)
-	W, H := g.W, g.H
 	for _, s := range []*sceneShot{prev, cur} {
 		if s == nil {
 			continue
@@ -948,7 +953,7 @@ func (g *sceneG) drawShots(si int, comp sceneComp, words sceneLine, ink ui.Color
 			continue
 		}
 		g.withAlpha(xf.a, func() {
-			f := simT(W/2+xf.x, H/2+xf.y).of(sim{s: xf.sc}).of(simT(-W/2, -H/2)).of(g.camera(s))
+			f := g.shotFrame(s, xf)
 			g.in(f, func() {
 				var L *sceneLayout
 				if len(s.words) > 0 {
@@ -1015,7 +1020,7 @@ func (g *sceneG) wmark(s *sceneShot, xf shotXf, c ui.Color, alpha float64) {
 	}
 	g.in(g.fl(s, e, xf), func() {
 		g.withAlpha(alpha*e, func() {
-			g.word(g.plan.text(s.wm), min(g.H*0.62, g.W*0.4), g.W*(0.3+rnd(s.seed, 21)*0.4)+(g.t-s.t0)*8, g.H*0.5, 0, 1, c)
+			g.word(g.plan.text(s.wm), min(g.H*0.62, g.W*0.4), g.W*(0.3+rnd(s.seed, 21)*0.4)+(g.t-s.t0)*8*g.drift(), g.H*0.5, 0, 1, c)
 		})
 	})
 }

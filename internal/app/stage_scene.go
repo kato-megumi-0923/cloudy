@@ -178,6 +178,7 @@ type scenePlan struct {
 	w, h     float64 // the stage the layouts are for
 	family   string
 	texts    map[string]*sceneText
+	sets     sceneSetCache
 }
 
 // sceneState is what 换景 keeps between frames.
@@ -562,8 +563,24 @@ func (g *sceneG) drawSet(si int) {
 		g.drawRain(si)
 	case setSky:
 		g.drawSky(si)
-	default:
-		g.drawWindow(si)
+	case setNote:
+		g.drawNote(si)
+	case setStrands:
+		g.drawStrands(si)
+	case setClip:
+		g.drawClip(si)
+	case setGrid:
+		g.drawGrid(si)
+	case setDebris:
+		g.drawDebris(si)
+	case setProgress:
+		g.drawProgress(si)
+	case setSplit:
+		g.drawSplit(si)
+	case setPop:
+		g.drawPop(si)
+	case setFull:
+		g.drawFull(si)
 	}
 }
 
