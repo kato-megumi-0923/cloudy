@@ -35,9 +35,6 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 	if tr == nil {
 		return 0
 	}
-	if g, ok := a.sceneOwnGroup(tr); ok {
-		return g
-	}
 	pk := &a.scene.pick
 	if pk.asked != tr.ID {
 		pk.asked = tr.ID
@@ -79,6 +76,11 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 		pk.shown = pk.chosen
 	}
 	pk.sec = si
+	// The listener's own choice comes first; what the features suit is
+	// still worked out, for the menu to name it.
+	if g, ok := a.sceneOwnGroup(tr); ok {
+		return g
+	}
 	return pk.shown
 }
 
