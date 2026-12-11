@@ -1,0 +1,715 @@
+package app
+
+import (
+	"math"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/scene"
+)
+
+// 换景 (#515) sets each part of a song on a stage set of its own, as a
+// lyric video does: a song is cut into sections (internal/scene), each
+// takes one of its group's three sets by how loud it is, and a line is
+// cut at its words into two or three shots, each with a composition of
+// its own, that push in along the section's flow as they are sung. The
+// group, of four, suits the song: 安静, 复古纸感, 几何科技 or 流行高能.
+//
+// Everything on it is a function of where the song is, as the preview
+// of #515 drew it: the same position draws the same frame.
+
+// The sets, as the groups name them, and the groups' sets for their quiet,
+// middling and loud sections.
+const (
+	setDebris   = iota // 碎屑场
+	setStrands         // 线场
+	setFull            // 满屏
+	setWindow          // 窗景
+	setProgress        // 进度
+	setRain            // 雨窗
+	setSky             // 天空大字
+	setNote            // 横线纸
+	setClip            // 剪报拼贴
+	setGrid            // 透视网格
+	setSplit           // 双色劈屏
+	setPop             // 波普放射线
+	sceneSets
+)
+
+var sceneGroups = [4][3]int{
+	{setWindow, setRain, setSky},
+	{setNote, setStrands, setClip},
+	{setGrid, setDebris, setProgress},
+	{setSplit, setPop, setFull},
+}
+
+// black is the darkest the sets go.
+var black = ui.RGB(0, 0, 0)
+
+// sceneGroupNames names the groups, as the menu shows them.
+var sceneGroupNames = [4]string{"安静", "复古纸感", "几何科技", "流行高能"}
+
+// The ways one section's set gives way to the next one's, and how long
+// each takes.
+const (
+	trPull   = iota // the old set shrinks to a card and flies off
+	trBlinds        // nine bands open from their middles
+	trWipe          // a slanted band wipes across
+	trGlitch        // strips of the new set jump in, jittering
+)
+
+var trLength = [4]float64{trPull: 0.9, trBlinds: 0.7, trWipe: 0.8, trGlitch: 0.7}
+
+// sceneTransitions are each group's transitions, in turn.
+var sceneTransitions = [4][4]int{
+	{trPull, trBlinds, trPull, trBlinds},
+	{trWipe, trPull, trWipe, trBlinds},
+	{trGlitch, trBlinds, trGlitch, trPull},
+	{trWipe, trGlitch, trWipe, trGlitch},
+}
+
+// sceneEntries are how the words of a shot come in, by set, in turn from
+// shot to shot.
+var sceneEntries = [sceneSets][3]sceneEntry{
+	setDebris:   {enType, enBoxed, enScramble},
+	setStrands:  {enInk, enSplit, enScatter},
+	setFull:     {enSlam, enMask, enScatter},
+	setWindow:   {enEcho, enArc, enEcho},
+	setProgress: {enType, enFlip, enSlam},
+	setRain:     {enInk, enType, enEcho},
+	setSky:      {enSlam, enArc, enScatter},
+	setNote:     {enType, enInk, enBoxed},
+	setClip:     {enSlam, enSplit, enScatter},
+	setGrid:     {enScramble, enFlip, enType},
+	setSplit:    {enMask, enType, enSplit},
+	setPop:      {enSlam, enEcho, enBoxed},
+}
+
+type sceneEntry int
+
+const (
+	enSlam sceneEntry = iota
+	enType
+	enScramble
+	enBoxed
+	enMask
+	enSplit
+	enScatter
+	enInk
+	enEcho
+	enArc
+	enFlip
+)
+
+// sceneModes are how each set lays a shot's words out, in turn.
+var sceneModes = [sceneSets][3]layMode{
+	{modeRow, modeStack, modeTilt}, {modeColumn, modeTilt, modeColumn}, {modeRow, modeTilt, modeStack},
+	{modeRow, modeColumn, modeRow}, {modeRow, modeTilt, modeRow}, {modeRow, modeColumn, modeRow},
+	{modeRow, modeStack, modeTilt}, {modeRow, modeRow, modeStack}, {modeTilt, modeRow, modeStack},
+	{modeRow, modeStack, modeRow}, {modeRow, modeTilt, modeStack}, {modeTilt, modeRow, modeStack},
+}
+
+type layMode int
+
+const (
+	modeRow layMode = iota
+	modeStack
+	modeTilt
+	modeColumn
+)
+
+// sceneDark are the dark sets, where a line's main word lands in red and
+// cyan coming together.
+func sceneDark(set int) bool {
+	return set == setDebris || set == setWindow || set == setProgress || set == setGrid
+}
+
+// A sceneShot is a part of a line, cut at its words, or a section's
+// opening shot of no words.
+type sceneShot struct {
+	bridge     bool
+	sec        int
+	line       int     // the line it is of, -1 for a bridge
+	at, next   float64 // when it comes in, and the next one does
+	t0         float64 // when its composition starts to build
+	hd         float64 // how long it takes to give way to the next
+	words      []sceneWord
+	hero       int  // its main word: the one held longest
+	main       bool // it holds its line's main word
+	first      bool // it opens its line
+	lidx, idx  int  // its line's place in the section, and its own
+	seed       float64
+	flow       float64 // the way it moves, in radians
+	hasNext    bool
+	wm         string // the watermark: another line's main word
+	lays       [sceneSets]*sceneLayout
+	cjk        bool
+	textLength int
+}
+
+type sceneWord struct {
+	text       string // without the spaces after it
+	start, end float64
+	space      bool // spaces follow it
+	part       bool // a particle, set smaller
+}
+
+type sceneSection struct {
+	start, end float64
+	role       scene.Role
+	chorus     bool
+	shots      []*sceneShot
+	first      *sceneShot // its first shot of words
+}
+
+// A scenePlan is a song as 換景 sets it: its sections and their shots.
+type scenePlan struct {
+	head     *lyrics.Line
+	n        int
+	id       int64
+	dur      float64
+	measured bool // the roles come from the loudness curve
+	secs     []sceneSection
+	w, h     float64 // the stage the layouts are for
+	family   string
+	texts    map[string]*sceneText
+}
+
+// sceneState is what 换景 keeps between frames.
+type sceneState struct {
+	plan *scenePlan
+	// The cover, procedural window and sprites, made once.
+	sprites sceneSprites
+	pick    scenePick
+}
+
+// sceneOn reports whether 换景 takes the stage, which it does with
+// lyrics timed by the line at least, and while they load.
+func (a *app) sceneOn(lines []lyrics.Line) bool {
+	return a.npPane == paneStage && a.settings.StageStyle == "scene" && !lyrics.IsPlain(lines)
+}
+
+// sceneStage draws 换景 over the whole of Now Playing, under its tabs and
+// bar.
+func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color) {
+	lines, _ := a.shownLyrics()
+	dur := a.pl.Duration()
+	if a.pl.Playing() {
+		switch a.motion {
+		case motionFull:
+			c.AnimationFrame()
+		case motionLite:
+			c.After(33 * time.Millisecond)
+		default:
+			c.After(66 * time.Millisecond)
+		}
+	}
+	ui.Box(c.Key("scene")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W < 2 || r.H < 2 {
+				return
+			}
+			plan := a.scenePlanFor(tr, lines, dur)
+			plan.size(float64(r.W), float64(r.H), a.lyricFamily())
+			t := a.lyricNow(p.Now(), a.pl).Seconds()
+			g := &sceneG{
+				p: p, W: float64(r.W), H: float64(r.H), a: 1,
+				t:     t,
+				still: a.motion != motionFull,
+				plan:  plan, group: a.sceneGroup(tr, lines, art, plan, t), pal: scenePalette(accent),
+				art: art, sp: &a.scene.sprites, beat: 1,
+			}
+			p.Transform(ui.Translation(r.X, r.Y), 0, 0, func() {
+				p.Clip(ui.Rect{W: r.W, H: r.H}, 0, g.frame)
+			})
+		})
+}
+
+// scenePlanFor returns the plan of the song playing, with lines, made
+// again when they change.
+func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Duration) *scenePlan {
+	var head *lyrics.Line
+	if len(lines) > 0 {
+		head = &lines[0]
+	}
+	var id int64
+	if tr != nil {
+		id = tr.ID
+	}
+	curve, measured := a.pl.LoudnessCurve()
+	p := a.scene.plan
+	if p != nil && p.head == head && p.n == len(lines) && p.id == id && p.dur == dur.Seconds() && p.measured == measured {
+		return p
+	}
+	if p != nil && p.head == head && p.n == len(lines) && p.id == id && p.dur == dur.Seconds() {
+		// Only the loudness came: the shots stay, the roles change.
+		p.roles(curve, measured)
+		return p
+	}
+	p = planScene(lines, dur)
+	p.head, p.n, p.id = head, len(lines), id
+	p.roles(curve, measured)
+	a.scene.plan = p
+	return p
+}
+
+// roles sets each section's role, by the loudness curve if it is known.
+func (p *scenePlan) roles(curve []float32, measured bool) {
+	secs := make([]scene.Section, len(p.secs))
+	for i, s := range p.secs {
+		secs[i] = scene.Section{Start: secs2dur(s.start), End: secs2dur(s.end), Chorus: s.chorus, Level: math.NaN()}
+	}
+	if measured {
+		scene.Levels(secs, curve)
+	}
+	for i, r := range scene.Roles(secs) {
+		p.secs[i].role = r
+	}
+	p.measured = measured
+}
+
+func secs2dur(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
+// planScene cuts a song of lines, dur long, into its sections and shots.
+func planScene(lines []lyrics.Line, dur time.Duration) *scenePlan {
+	p := &scenePlan{dur: dur.Seconds()}
+	cut := scene.Sections(lines, dur)
+	if len(cut) == 0 {
+		cut = []scene.Section{{Start: 0, End: max(dur, time.Minute)}}
+	}
+	for _, s := range cut {
+		p.secs = append(p.secs, sceneSection{start: s.Start.Seconds(), end: s.End.Seconds(), chorus: s.Chorus})
+	}
+	// A section shows from a little before its first line, after the one
+	// before it ends, for its opening shot and the change of set.
+	for si := 1; si < len(p.secs); si++ {
+		at := p.secs[si].start
+		prev := 0.0
+		for _, l := range lines {
+			if l.At.Seconds() < at {
+				prev = max(prev, lineEnd(&l))
+			}
+		}
+		start := min(at-0.4, max(prev+0.3, at-6))
+		p.secs[si].start = max(start, p.secs[si-1].start+1)
+		p.secs[si-1].end = p.secs[si].start
+	}
+	for si := range p.secs {
+		s := &p.secs[si]
+		s.shots = append(s.shots, &sceneShot{bridge: true, sec: si, line: -1, at: s.start, seed: float64(900 + si*17)})
+	}
+	lidx := make([]int, len(p.secs))
+	for li := range lines {
+		l := &lines[li]
+		words := sceneWords(l)
+		if len(words) == 0 {
+			continue
+		}
+		si := 0
+		for k := range p.secs {
+			if p.secs[k].start <= l.At.Seconds() {
+				si = k
+			}
+		}
+		hero := heroOf(words)
+		cuts := shotCuts(words)
+		from := 0
+		for ci, to := range cuts {
+			ws := words[from:to]
+			sh := &sceneShot{sec: si, line: li, words: ws, first: ci == 0, lidx: lidx[si], seed: float64(li*31 + ci*7 + 3)}
+			sh.at = l.At.Seconds()
+			if ci > 0 {
+				sh.at = ws[0].start - 0.12
+			}
+			if hero >= from && hero < to {
+				sh.hero, sh.main = hero-from, true
+			} else {
+				sh.hero = heroOf(ws)
+			}
+			for _, w := range ws {
+				for _, r := range w.text {
+					sh.cjk = sh.cjk || unicode.Is(unicode.Han, r)
+				}
+				sh.textLength += utf8.RuneCountInString(w.text)
+			}
+			p.secs[si].shots = append(p.secs[si].shots, sh)
+			from = to
+		}
+		lidx[si]++
+	}
+	for si := range p.secs {
+		p.secs[si].finish()
+	}
+	return p
+}
+
+// lineEnd is when line l is sung to its end.
+func lineEnd(l *lyrics.Line) float64 {
+	end := max(l.End, l.At)
+	if n := len(l.Words); n > 0 {
+		end = max(end, l.Words[n-1].End, l.Words[n-1].Start+300*time.Millisecond)
+	}
+	return end.Seconds()
+}
+
+// finish orders a section's shots and sets when each gives way to the
+// next, the way it moves, and its watermark.
+func (s *sceneSection) finish() {
+	shots := s.shots
+	// A shot can't come in before the one before it: lines sung over
+	// each other take turns.
+	for i := 1; i < len(shots); i++ {
+		shots[i].at = max(shots[i].at, shots[i-1].at+0.05)
+	}
+	idx, flow := 0, math.NaN()
+	for i, sh := range shots {
+		sh.next = s.end
+		if i+1 < len(shots) {
+			sh.next, sh.hasNext = shots[i+1].at, true
+		}
+		sh.t0 = sh.at
+		if sh.bridge {
+			sh.t0 = sh.at - 1.2
+		} else {
+			sh.idx = idx
+			idx++
+			if s.first == nil {
+				s.first = sh
+			}
+		}
+		// The flow is mostly up or down, each shot leaning a little: a
+		// section reads as one long take.
+		if math.IsNaN(flow) {
+			flow = math.Pi/2*sign(rnd(sh.seed, 6)-0.5) + (rnd(sh.seed, 8)-0.5)*0.4
+		} else {
+			flow += (math.Pi/2*sign(math.Sin(flow)) - flow) * 0.3
+			flow += (rnd(sh.seed, 7) - 0.5) * 0.5
+		}
+		sh.flow = flow
+	}
+	for i, sh := range shots {
+		sh.hd = clamp((sh.next-sh.at)*0.3, 0.4, 1.1)
+		if i+1 < len(shots) {
+			nx := shots[i+1]
+			sh.hd = min(sh.hd, (nx.next-nx.at)*0.9)
+		}
+		var pool []*sceneShot
+		for _, o := range shots {
+			if !o.bridge && o.line != sh.line && o.main {
+				pool = append(pool, o)
+			}
+		}
+		if len(pool) > 0 {
+			o := pool[int(rnd(sh.seed, 19)*float64(len(pool)))%len(pool)]
+			sh.wm = o.words[o.hero].text
+		}
+	}
+}
+
+func sign(v float64) float64 {
+	if v < 0 {
+		return -1
+	}
+	return 1
+}
+
+// sceneWords are the words of line l, in seconds, without the empty ones.
+func sceneWords(l *lyrics.Line) []sceneWord {
+	ws := l.Words
+	if len(ws) == 0 {
+		ws = lyrics.SpreadWords(l.Text, l.At, max(l.End, l.At+2*time.Second))
+	}
+	var out []sceneWord
+	for i, w := range ws {
+		text := trimRight(w.Text)
+		if text == "" {
+			if n := len(out); n > 0 {
+				out[n-1].space = true
+			}
+			continue
+		}
+		end := lyrics.SungEnd(ws, i)
+		out = append(out, sceneWord{
+			text: text, start: w.Start.Seconds(), end: max(end, w.Start+100*time.Millisecond).Seconds(),
+			space: len(text) < len(w.Text), part: sceneParticles[text],
+		})
+	}
+	return out
+}
+
+func trimRight(s string) string {
+	for len(s) > 0 {
+		r, n := utf8.DecodeLastRuneInString(s)
+		if !unicode.IsSpace(r) {
+			break
+		}
+		s = s[:len(s)-n]
+	}
+	return s
+}
+
+// sceneParticles are the little words set smaller than the rest.
+var sceneParticles = map[string]bool{"的": true, "了": true, "把": true, "在": true, "我": true, "你": true, "着": true, "是": true, "一": true, "不": true, "们": true}
+
+// heroOf is the word held longest.
+func heroOf(ws []sceneWord) int {
+	h, best := 0, -1.0
+	for i, w := range ws {
+		if d := w.end - w.start; d > best {
+			h, best = i, d
+		}
+	}
+	return h
+}
+
+// shotCuts cuts words into shots of about the same length, a short line
+// into one, a long one into three, and returns where each ends. A shot
+// doesn't start on a particle.
+func shotCuts(ws []sceneWord) []int {
+	total := 0
+	for _, w := range ws {
+		total += max(1, utf8.RuneCountInString(w.text)/2+boolInt(isWide(w.text)))
+	}
+	parts := 1
+	switch {
+	case total > 16 && len(ws) >= 3:
+		parts = 3
+	case total > 7 && len(ws) >= 2:
+		parts = 2
+	}
+	var cuts []int
+	acc, k := 0, 1
+	for i, w := range ws {
+		acc += max(1, utf8.RuneCountInString(w.text)/2+boolInt(isWide(w.text)))
+		if k < parts && acc*parts >= total*k && i+1 < len(ws) {
+			at := i + 1
+			if ws[at].part && at+1 < len(ws) {
+				continue
+			}
+			cuts = append(cuts, at)
+			k++
+		}
+	}
+	return append(cuts, len(ws))
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// isWide reports whether s is of Chinese, Japanese or Korean, whose
+// characters each count as a word.
+func isWide(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+// frame draws the stage as it is at g.t.
+func (g *sceneG) frame() {
+	secs := g.plan.secs
+	si := 0
+	for i := range secs {
+		if secs[i].start <= g.t {
+			si = i
+		}
+	}
+	if si > 0 && g.setOf(si) != g.setOf(si-1) {
+		tr := sceneTransitions[g.group][(si-1)%4]
+		if p := (g.t - secs[si].start) / trLength[tr]; p < 1 {
+			g.transition(tr, si-1, si, p)
+			return
+		}
+	}
+	g.drawSet(si)
+}
+
+// setOf is the set section si takes.
+func (g *sceneG) setOf(si int) int {
+	return sceneGroups[g.group][g.plan.secs[si].role]
+}
+
+// drawSet draws section si on its set.
+func (g *sceneG) drawSet(si int) {
+	switch g.setOf(si) {
+	case setWindow:
+		g.drawWindow(si)
+	case setRain:
+		g.drawRain(si)
+	case setSky:
+		g.drawSky(si)
+	default:
+		g.drawWindow(si)
+	}
+}
+
+// transition draws section from giving way to section to, p of the way.
+func (g *sceneG) transition(tr, from, to int, p float64) {
+	W, H := g.W, g.H
+	if g.still {
+		// A crossfade, in place.
+		g.drawSet(from)
+		g.withAlpha(eio(p), func() { g.drawSet(to) })
+		return
+	}
+	switch tr {
+	case trWipe:
+		bw, sl := W*0.2, 0.45
+		bx := mix(-H*sl/2-1, W+H*sl/2+1.22*bw+1, eio(p))
+		rot := math.Atan(sl)
+		// The new set shows left of a slanted edge at bx-bw, under two
+		// slanted bands, the accent's and a dark one.
+		edge := func(x, w float64, fn func()) {
+			// A band w wide whose right edge crosses the stage's middle at x.
+			g.clipIn(sim{x: x, y: H / 2, r: -rot, s: 1}, ui.Rect{X: f32(-w), Y: f32(-H * 2), W: f32(w), H: f32(H * 4)}, 0, fn)
+		}
+		g.drawSet(from)
+		edge(bx-bw, W*3, func() { g.drawSet(to) })
+		g.in(sim{x: bx, y: H / 2, r: -rot, s: 1}, func() {
+			g.rect(-bw, -H*2, bw, H*4, g.pal.b)
+			g.rect(-bw*1.22, -H*2, bw*0.1, H*4, ui.Hex("#111111"))
+		})
+	case trGlitch:
+		g.drawSet(from)
+		const n = 10
+		var xs [n + 1]float64
+		for i := 1; i < n; i++ {
+			xs[i] = xs[i-1] + W/n*(0.4+rnd(float64(i), 9)*1.2)
+		}
+		xs[n] = xs[n-1] + W/n
+		cols := []ui.Color{g.pal.bg, g.pal.ink, g.pal.slab, white, ui.Hex("#111111")}
+		pp := p * 0.85
+		for i := range n {
+			a, b := xs[i]*W/xs[n], xs[i+1]*W/xs[n]
+			q := (pp - rnd(float64(i), 5)*0.55) / 0.3
+			if q <= 0 {
+				continue
+			}
+			g.p.Clip(ui.Rect{X: f32(a), W: f32(b - a), H: f32(H)}, 0, func() {
+				if q >= 1 {
+					g.drawSet(to)
+					return
+				}
+				dx := math.Pow(1-q, 2) * (rnd(float64(i), 6) - 0.5) * W * 0.3
+				dy := (rnd(float64(i), 8) - 0.5) * H * 0.08 * (1 - q)
+				g.in(sim{x: dx, y: dy, s: 1}, func() { g.drawSet(to) })
+				g.rect(a, rnd(float64(i), 7)*H*0.7, b-a, H*(0.15+rnd(float64(i), 4)*0.4), cols[i%len(cols)].Alpha(f32((1-q)*0.85)))
+			})
+		}
+	case trPull:
+		g.drawSet(to)
+		a := eio(clamp(p/0.5, 0, 1))
+		b := eio(clamp((p-0.4)/0.6, 0, 1))
+		s := mix(1, 0.52, a)
+		card := sim{x: W/2 + mix(0, -W*1.15, b), y: H/2 + mix(0, -H*0.3, b), r: mix(0, -0.07, a) - b*0.18, s: s}
+		g.in(card, func() {
+			g.rect(-W/2+16, -H/2+20, W, H, black.Alpha(f32(0.35*a)))
+		})
+		g.in(card, func() {
+			g.p.Clip(ui.Rect{X: f32(-W / 2), Y: f32(-H / 2), W: f32(W), H: f32(H)}, 0, func() {
+				g.in(sim{x: -W / 2, y: -H / 2, s: 1}, func() { g.drawSet(from) })
+			})
+		})
+		if a > 0.001 {
+			g.in(card, func() {
+				g.p.Stroke(ui.Rect{X: f32(-W / 2), Y: f32(-H / 2), W: f32(W), H: f32(H)}, ui.Hex("#f4f1ea"), 0, f32(14*a))
+			})
+		}
+	default: // trBlinds
+		g.drawSet(from)
+		const n = 9
+		bh := H / n
+		for i := range n {
+			q := eio((p - float64(i)*0.045) / (1 - 0.045*(n-1)))
+			if q <= 0 {
+				continue
+			}
+			yc, hh := (float64(i)+0.5)*bh, bh*q
+			g.p.Clip(ui.Rect{Y: f32(yc - hh/2 - 0.5*q), W: f32(W), H: f32(hh + q)}, 0, func() { g.drawSet(to) })
+			if ea := clamp(min(q, 1-q)/0.12, 0, 1); ea > 0 {
+				c := g.pal.b.Alpha(f32(ea))
+				g.rect(0, yc-hh/2-1, W, 2, c)
+				g.rect(0, yc+hh/2-1, W, 2, c)
+			}
+		}
+	}
+}
+
+// A scenePalette is the colors of the sets, from the cover's: a its
+// accent, b a red, bg/ink/slab the loud sets' ground, letters and bands.
+type scenePal struct {
+	a, b, bg, ink, slab ui.Color
+}
+
+func scenePalette(accent ui.Color) scenePal {
+	h, s, _ := hslOf(accent)
+	s = clamp(s, 0.45, 0.9)
+	return scenePal{
+		a:    hsl(h, s, 0.6),
+		b:    ui.Hex("#c7362f"),
+		bg:   hsl(h, s, 0.6),
+		ink:  hsl(h+0.55, 0.65, 0.2),
+		slab: hsl(h+0.42, 0.7, 0.6),
+	}
+}
+
+// hslOf returns the hue (0 to 1), saturation and lightness of c.
+func hslOf(c ui.Color) (h, s, l float64) {
+	r, g, b := float64(c.R)/255, float64(c.G)/255, float64(c.B)/255
+	mx, mn := max(r, g, b), min(r, g, b)
+	l = (mx + mn) / 2
+	if mx == mn {
+		return 0, 0, l
+	}
+	d := mx - mn
+	if l > 0.5 {
+		s = d / (2 - mx - mn)
+	} else {
+		s = d / (mx + mn)
+	}
+	switch mx {
+	case r:
+		h = (g - b) / d
+		if g < b {
+			h += 6
+		}
+	case g:
+		h = (b-r)/d + 2
+	default:
+		h = (r-g)/d + 4
+	}
+	return h / 6, s, l
+}
+
+// hsl is the color of hue h (0 to 1, turning), saturation s, lightness l.
+func hsl(h, s, l float64) ui.Color {
+	h -= math.Floor(h)
+	q := l * (1 + s)
+	if l >= 0.5 {
+		q = l + s - l*s
+	}
+	p := 2*l - q
+	ch := func(t float64) uint8 {
+		t -= math.Floor(t)
+		var v float64
+		switch {
+		case t < 1.0/6:
+			v = p + (q-p)*6*t
+		case t < 0.5:
+			v = q
+		case t < 2.0/3:
+			v = p + (q-p)*(2.0/3-t)*6
+		default:
+			v = p
+		}
+		return uint8(clamp(v*255+0.5, 0, 255))
+	}
+	return ui.RGB(ch(h+1.0/3), ch(h), ch(h-1.0/3))
+}
